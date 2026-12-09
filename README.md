@@ -6,9 +6,9 @@
 
 Manage local projects, chat with models, and create images and videos in one desktop workspace.
 
-[**Unui API Gateway**](https://unui.ai/) · [API docs](https://unui.ai/docs.html) · [Quick start](#quick-start) · [Connect a chat model](#connect-a-chat-model)
+[**Unui API**](https://unui.ai/) · [API docs](https://unui.ai/docs.html) · [Quick start](#quick-start) · [Connect a chat model](#connect-a-chat-model)
 
-Unui Community is an open-source desktop client built with Electron. It stores projects and preferences in a separate local profile. Connect to the [Unui API Gateway](https://unui.ai/), another OpenAI Chat Completions-compatible service, or a model running on your machine.
+Unui Community is an open-source desktop client built with Electron. It stores projects and preferences in a separate local profile. Connect to the [Unui API](https://unui.ai/), another OpenAI Chat Completions-compatible service, or a model running on your machine.
 
 ## Quick start
 
@@ -26,9 +26,9 @@ You can launch the app before configuring a model. To use chat, quit the app and
 
 ## Connect a chat model
 
-### Use the Unui API Gateway
+### Use the Unui API
 
-1. Visit the [Unui API Gateway](https://unui.ai/) to get an API key and an available model ID.
+1. Visit [Unui API](https://unui.ai/) to get an API key and an available model ID.
 2. Copy the full endpoint URL from the [Chat Completions docs](https://unui.ai/docs.html?topic=text#chat). If the docs list the base URL and endpoint path separately, join them and make sure `/v1` appears only once.
 3. Run the following commands in Bash or Zsh from the project root. Enter your settings when prompted. The terminal hides your API key as you type.
 

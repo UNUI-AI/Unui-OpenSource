@@ -6,9 +6,9 @@
 
 在一个桌面工作区里管理本地项目、与模型对话，完成图像和视频创作。
 
-[**Unui API 中转站**](https://unui.ai/) · [API 文档](https://unui.ai/docs.html) · [快速开始](#快速开始) · [接入聊天模型](#接入聊天模型)
+[**Unui API**](https://unui.ai/) · [API 文档](https://unui.ai/docs.html) · [快速开始](#快速开始) · [接入聊天模型](#接入聊天模型)
 
-Unui Community 是基于 Electron 的开源桌面客户端。项目和偏好设置保存在独立的本地配置目录中。你可以通过 [Unui API 中转站](https://unui.ai/) 调用模型，也可以连接其他兼容 OpenAI Chat Completions 的服务或本机模型。
+Unui Community 是基于 Electron 的开源桌面客户端。项目和偏好设置保存在独立的本地配置目录中。你可以通过 [Unui API](https://unui.ai/) 调用模型，也可以连接其他兼容 OpenAI Chat Completions 的服务或本机模型。
 
 ## 快速开始
 
@@ -26,9 +26,9 @@ pnpm start
 
 ## 接入聊天模型
 
-### 使用 Unui API 中转站
+### 使用 Unui API
 
-1. 访问 [Unui 中转站](https://unui.ai/)，准备 API Key 和可用的模型 ID。
+1. 访问 [Unui API](https://unui.ai/)，准备 API Key 和可用的模型 ID。
 2. 查看 [Chat Completions 接口文档](https://unui.ai/docs.html?topic=text#chat)，复制完整请求地址。若文档分别列出服务地址和接口路径，请拼接两者，避免重复添加 `/v1`。
 3. 在项目根目录执行以下命令，按提示输入配置。示例适用于 Bash 和 Zsh，输入密钥时终端不会显示字符。
 
