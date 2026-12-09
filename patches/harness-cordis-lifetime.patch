@@ -1,0 +1,100 @@
+--- a/dsh-cordis-client-runner/src/client/index.ts
++++ b/dsh-cordis-client-runner/src/client/index.ts
+@@ -11,6 +11,7 @@
+  */
+ 
+ import type { Context } from '@deepseek-ai/cordis'
++import { pluginLifetime } from 'ovia:plugin-lifetime'
+ import { TimerService } from '@deepseek-ai/cordis-plugin-timer'
+ import type {
+   ApprovalRequestId, CordisDynamicPluginId, DynamicCordisInvokeResult,
+@@ -195,7 +196,7 @@
+       const answered = await ctx.remote.dynamicCordisRunner.resolveInspectQuery(agentId, requestId, resolution)
+       if (!answered.ok) throw new Error(`${answered.error.code}: ${answered.error.message}`)
+     },
+-  })
++  }, pluginLifetime(ctx))
+   provideClientCordisInspect(ctx, inspect)
+   for (const provider of clientInspectProviders(ctx)) {
+     ctx.effect(() => inspect.register(provider), `cordis-client-runner: inspect ${provider.manifest.id}`)
+--- a/dsh-cordis-client-runner/src/client/inspect-registry.ts
++++ b/dsh-cordis-client-runner/src/client/inspect-registry.ts
+@@ -43,7 +43,7 @@
+   private syncChain = Promise.resolve()
+ 
+   /** @param host - folded manifest and query result transport. */
+-  constructor(private readonly host: ClientCordisInspectHost) {}
++  constructor(private readonly host: ClientCordisInspectHost, private readonly lifetime: AbortSignal) {}
+ 
+   /**
+    * Register one Client provider and publish a new complete manifest.
+@@ -74,14 +74,15 @@
+ 
+   /** Publish the current complete manifest, including after reconnect. */
+   publish(): void {
+-    if (this.publishQueued) return
++    if (this.lifetime.aborted || this.publishQueued) return
+     this.publishQueued = true
+     queueMicrotask(() => {
+       this.publishQueued = false
+       const manifests = [...this.providers.values()].map(provider => provider.manifest)
+       this.syncChain = this.syncChain.then(async () => {
+-        await this.host.sync(manifests)
++        if (!this.lifetime.aborted) await this.host.sync(manifests)
+       }).catch((error: unknown) => {
++        if (this.lifetime.aborted) return
+         console.error('[cordis-client-runner] syncing inspect providers failed:', error)
+       })
+     })
+--- a/dsh-client-ui-cordis/src/client/index.ts
++++ b/dsh-client-ui-cordis/src/client/index.ts
+@@ -13,6 +13,7 @@
+ import { CordisDefineRow } from './CordisDefineRow.tsx'
+ import { CordisRunRow } from './CordisRunRow.tsx'
+ import { CordisPanel } from './CordisPanel.tsx'
++import { pluginLifetime } from 'ovia:plugin-lifetime'
+ import { createCordisInventory } from './inventory.ts'
+ import { CordisRunCardRegistry } from './run-card-index.ts'
+ import type { CordisDynamicPort } from './dynamic-port.ts'
+@@ -62,7 +63,7 @@
+   }
+   const inventory = createCordisInventory(port, (error) => {
+     console.error('[ui-cordis] reading the Cordis inventory failed:', error)
+-  })
++  }, pluginLifetime(ctx))
+   const runner = ctx.dynamicCordisRunner
+   const loaded = { getSnapshot: () => runner.getSnapshot(), subscribe: (fn: () => void) => runner.subscribe(fn) }
+   const runCards = new CordisRunCardRegistry()
+--- a/dsh-client-ui-cordis/src/client/inventory.ts
++++ b/dsh-client-ui-cordis/src/client/inventory.ts
+@@ -54,6 +54,7 @@
+ export function createCordisInventory(
+   port: CordisDynamicPort,
+   onError: (error: unknown) => void,
++  lifetime: AbortSignal,
+ ): CordisInventory {
+   const listeners = new Set<() => void>()
+   let snapshot: CordisInventorySnapshot = { rows: [], removed: new Set(), read: false }
+@@ -73,11 +74,11 @@
+       return () => { listeners.delete(fn) }
+     },
+     refresh: () => {
+-      if (inFlight !== undefined) return
++      if (lifetime.aborted || inFlight !== undefined) return
+       const issued = generation
+       inFlight = port.inventory().then(
+         (rows) => {
+-          if (issued !== generation) return
++          if (lifetime.aborted || issued !== generation) return
+           const removed = new Set(snapshot.removed)
+           const live = new Set(rows.map(row => row.pluginId))
+           for (const previous of snapshot.rows) {
+@@ -86,7 +87,7 @@
+           publish({ rows, removed, read: true })
+         },
+         (error: unknown) => {
+-          if (issued !== generation) return
++          if (lifetime.aborted || issued !== generation) return
+           onError(error)
+           // A failed read keeps whatever was shown and says why: dropping the
+           // rows would turn a transient wire failure into "nothing is defined".

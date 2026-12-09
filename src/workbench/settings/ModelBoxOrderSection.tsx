@@ -1,0 +1,258 @@
+import { listStyles, panelStyles, textStyles } from '../../design/layoutStyles'
+// 「模型框里显示哪些、排在哪」设置区（Option S-A v2 · SettingsRedesign.board.json）。
+//
+// 2026-11-29 重设计：
+// - 补回 `text`（对话）分类：KINDS = ['text', 'image', 'video', 'audio'] 共 4 类。
+// - 用统一的 SettingsRow 入口（「模型框显示与排序」· 对话 X · 图片 Y · 视频 Z · 音频 W · 整理 ›）替换原生 <details>，
+//   点击进入独立二级整理页 ModelBoxOrderSubpage（含 4 分类切换、真实模型家族单色 SVG、排序与隐藏眼睛）。
+import React, { type JSX } from 'react'
+import { IconChevronDown, IconChevronUp, IconEye, IconEyeOff } from '@tabler/icons-react'
+import { useTranslation } from 'react-i18next'
+
+import { ICON_TIERS, IconActionButton, OviaIdentityIcon, OviaSegmented } from '../../design'
+import { useModelOptionsState } from '../../config/useModelOptions'
+import { dedupeModelOptions, type DedupedModel } from '../../config/modelIdentity'
+import { modelBrandIcon } from '../../config/modelFamilyIcons'
+import { modelDisplayLabel, modelProviderLabel } from '../common/useDedupedModelSelect'
+import { useVendorPreferenceOrder } from '../common/useVendorPreference'
+import { saveModelBoxOrder, setModelHidden, useModelBoxPreference } from '../common/useModelBoxPreference'
+import { buildModelBoxRows, mergeModelOrderForKind, moveModelRow, type ModelBoxRow } from './modelBoxOrder'
+import { InlineAlert } from '../../design/feedback'
+import { SettingsGroup, SettingsPageHeader, SettingsRow } from '../../design/settings'
+
+const KINDS: readonly { value: 'text' | 'image' | 'video' | 'audio'; labelKey: string }[] = [
+  { value: 'text', labelKey: 'settings.ai.modelBox.kind.text' },
+  { value: 'image', labelKey: 'settings.ai.modelBox.kind.image' },
+  { value: 'video', labelKey: 'settings.ai.modelBox.kind.video' },
+  { value: 'audio', labelKey: 'settings.ai.modelBox.kind.audio' },
+]
+
+function useModelBoxGroups() {
+  const text = useModelOptionsState('text', 'any-published').options
+  const image = useModelOptionsState('image', 'any-published').options
+  const video = useModelOptionsState('video', 'any-published').options
+  const audio = useModelOptionsState('audio', 'any-published').options
+  return React.useMemo(() => ({
+    text: dedupeModelOptions(text),
+    image: dedupeModelOptions(image),
+    video: dedupeModelOptions(video),
+    audio: dedupeModelOptions(audio),
+  }), [text, image, video, audio])
+}
+
+function RowChips({ chips, muted = false }: { chips: ModelBoxRow['chips']; muted?: boolean }): JSX.Element | null {
+  if (chips.length === 0) return null
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      {chips.map((chip) => (
+        <span
+          key={chip.vendorKey}
+          data-model-box-chip={chip.vendorKey}
+          data-model-box-chip-active={chip.active && !muted ? 'true' : undefined}
+          className={chip.active && !muted
+            ? 'max-w-[76px] truncate rounded-ovia-sm border border-transparent bg-ovia-accent-soft px-1.5 py-[1px] text-micro leading-none text-ovia-ink'
+            : 'max-w-[76px] truncate rounded-ovia-sm border border-ovia-line px-1.5 py-[1px] text-micro leading-none text-ovia-ink-40'}
+        >
+          {chip.label}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+export function ModelBoxOrderSection({
+  onOpenSubpage,
+}: {
+  onOpenSubpage?: () => void
+}): JSX.Element | null {
+  const { t } = useTranslation()
+  const groups = useModelBoxGroups()
+
+  if (!KINDS.some((k) => groups[k.value].length)) return null
+
+  const summary = KINDS.map((k) => `${t(k.labelKey)} ${groups[k.value].length}`).join(' · ')
+
+  return (
+    <div data-settings-section="model-box-order" data-model-box-order>
+      <SettingsGroup title={t('settings.ai.modelBox.title')} titleId="settings-model-box-order-title">
+        <SettingsRow
+          title={t('settings.ai.modelBox.title')}
+          subtitle={summary}
+          trailing={<span className="text-caption font-medium text-ovia-accent">{t('settings.modelsHome.organize')}</span>}
+          chevron
+          onClick={onOpenSubpage}
+          dataAttrs={{ 'data-model-box-open': 'true' }}
+        />
+      </SettingsGroup>
+    </div>
+  )
+}
+
+export function ModelBoxOrderSubpage({ onBack }: { onBack: () => void }): JSX.Element {
+  const { t, i18n } = useTranslation()
+  const groups = useModelBoxGroups()
+  const firstPopulated = KINDS.find((k) => groups[k.value].length > 0)?.value ?? 'text'
+  const [kind, setKind] = React.useState<(typeof KINDS)[number]['value']>(firstPopulated)
+  const orderedVendorKeys = useVendorPreferenceOrder()
+  const preference = useModelBoxPreference()
+  const [saveError, setSaveError] = React.useState(false)
+  const backButtonRef = React.useRef<HTMLButtonElement>(null)
+
+  React.useEffect(() => {
+    const frame = window.requestAnimationFrame(() => backButtonRef.current?.focus({ preventScroll: true }))
+    return () => window.cancelAnimationFrame(frame)
+  }, [])
+
+  const deduped = groups[kind]
+  const modelById = React.useMemo(() => {
+    const map = new Map<string, DedupedModel>()
+    for (const m of deduped) map.set(m.canonicalId, m)
+    return map
+  }, [deduped])
+
+  const rows = React.useMemo(
+    () => buildModelBoxRows(deduped, preference, orderedVendorKeys, modelProviderLabel, modelDisplayLabel),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- i18n.language：切语言要重算行名
+    [deduped, preference, orderedVendorKeys, i18n.language],
+  )
+
+  const move = React.useCallback(async (index: number, delta: -1 | 1) => {
+    const visibleIds = rows.visible.map((row) => row.canonicalId)
+    const kindIds = new Set([...visibleIds, ...rows.hidden.map((row) => row.canonicalId)])
+    try {
+      await saveModelBoxOrder(mergeModelOrderForKind(preference.modelOrder, moveModelRow(visibleIds, index, delta), kindIds))
+      setSaveError(false)
+    } catch {
+      setSaveError(true)
+    }
+  }, [preference.modelOrder, rows])
+
+  const toggleHidden = React.useCallback(async (canonicalId: string, hidden: boolean) => {
+    try {
+      await setModelHidden(canonicalId, hidden)
+      setSaveError(false)
+    } catch {
+      setSaveError(true)
+    }
+  }, [])
+
+  return (
+    <div
+      className={panelStyles.frame}
+      data-settings-section="model-box-subpage"
+      data-board="settings.ai.model-box-subpage"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return
+        event.preventDefault()
+        event.stopPropagation()
+        onBack()
+      }}
+    >
+      <SettingsPageHeader
+        title={t('settings.ai.modelBox.title')}
+        subtitle={t('settings.ai.modelBox.subpageSubtitle')}
+        onBack={onBack}
+        backLabel={t('settings.ai.modelBox.back')}
+        backButtonRef={backButtonRef}
+      />
+      <div className={panelStyles.compactBody}>
+        <div className="flex flex-wrap items-center gap-3">
+          <OviaSegmented
+            ariaLabel={t('settings.ai.modelBox.kindSwitch')}
+            fit="content"
+            density="compact"
+            value={kind}
+            options={KINDS.map((k) => ({ value: k.value, label: `${t(k.labelKey)} (${groups[k.value].length})` }))}
+            onChange={(value) => setKind(value as typeof kind)}
+          />
+          <span className="min-w-0 flex-1 text-right text-micro text-ovia-ink-40">{t('settings.ai.modelBox.hint')}</span>
+        </div>
+
+        {saveError ? (
+          <InlineAlert tone="error" data-model-box-error>
+            {t('settings.ai.modelBox.saveFailed')}
+          </InlineAlert>
+        ) : null}
+
+        <SettingsGroup title={t('settings.ai.modelBox.visibleGroup', { count: rows.visible.length })}>
+          {rows.visible.map((row, index) => {
+            const model = modelById.get(row.canonicalId)
+            return (
+              <div
+                key={row.canonicalId}
+                data-model-box-row={row.canonicalId}
+                className={listStyles.sortRow}
+              >
+                {model ? (
+                  <OviaIdentityIcon icon={modelBrandIcon(model)} size="md" />
+                ) : null}
+                <span className={textStyles.rowTitle}>{row.label}</span>
+                <RowChips chips={row.chips} />
+                <span className="flex shrink-0 gap-1">
+                  <IconActionButton
+                    aria-label={t('settings.ai.modelBox.moveUp')}
+                    title={t('settings.ai.modelBox.moveUp')}
+                    disabled={index === 0}
+                    onClick={() => { void move(index, -1) }}
+                    className="size-7 text-ovia-ink-40 hover:text-ovia-accent disabled:bg-transparent"
+                    icon={<IconChevronUp size={ICON_TIERS.corner.size} stroke={ICON_TIERS.corner.stroke} aria-hidden="true" />}
+                  />
+                  <IconActionButton
+                    aria-label={t('settings.ai.modelBox.moveDown')}
+                    title={t('settings.ai.modelBox.moveDown')}
+                    disabled={index === rows.visible.length - 1}
+                    onClick={() => { void move(index, 1) }}
+                    className="size-7 text-ovia-ink-40 hover:text-ovia-accent disabled:bg-transparent"
+                    icon={<IconChevronDown size={ICON_TIERS.corner.size} stroke={ICON_TIERS.corner.stroke} aria-hidden="true" />}
+                  />
+                  <IconActionButton
+                    aria-label={t('settings.ai.modelBox.hide')}
+                    title={t('settings.ai.modelBox.hide')}
+                    onClick={() => { void toggleHidden(row.canonicalId, true) }}
+                    className="size-7 text-ovia-ink-40 hover:text-ovia-accent"
+                    icon={<IconEye size={ICON_TIERS.corner.size} stroke={ICON_TIERS.corner.stroke} aria-hidden="true" />}
+                  />
+                </span>
+              </div>
+            )
+          })}
+          {rows.visible.length === 0 ? (
+            <p className="p-3.5 text-caption text-ovia-ink-60">{t('onboardingProviders.drawer.home.noResults')}</p>
+          ) : null}
+        </SettingsGroup>
+
+        {rows.hidden.length > 0 ? (
+          <div data-model-box-hidden-group>
+            <SettingsGroup title={t('settings.ai.modelBox.hiddenGroup', { count: rows.hidden.length })}>
+              {rows.hidden.map((row) => {
+                const model = modelById.get(row.canonicalId)
+                return (
+                  <div
+                    key={row.canonicalId}
+                    data-model-box-hidden-row={row.canonicalId}
+                    className="flex min-h-11 min-w-0 items-center gap-3 px-3.5 py-2 opacity-65"
+                  >
+                    {model ? (
+                      <OviaIdentityIcon icon={modelBrandIcon(model)} size="md" />
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate text-body-sm text-ovia-ink-60">{row.label}</span>
+                    <RowChips chips={row.chips} muted />
+                    <span className="flex shrink-0 gap-1">
+                      <IconActionButton
+                        aria-label={t('settings.ai.modelBox.show')}
+                        title={t('settings.ai.modelBox.show')}
+                        onClick={() => { void toggleHidden(row.canonicalId, false) }}
+                        className="size-7 text-ovia-ink-40 hover:text-ovia-accent"
+                        icon={<IconEyeOff size={ICON_TIERS.corner.size} stroke={ICON_TIERS.corner.stroke} aria-hidden="true" />}
+                      />
+                    </span>
+                  </div>
+                )
+              })}
+            </SettingsGroup>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}

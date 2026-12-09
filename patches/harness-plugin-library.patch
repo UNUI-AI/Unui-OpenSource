@@ -1,0 +1,334 @@
+--- a/dsh-client-ui-plugin-manager/src/client/PluginManagerPage.tsx
++++ b/dsh-client-ui-plugin-manager/src/client/PluginManagerPage.tsx
+@@ -11,1 +11,1 @@
+-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
++import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+@@ -1579,9 +1579,28 @@
+   const tab = tabs.some(item => item.id === selectedTab) ? selectedTab : INSTALLED_TAB
+   useEffect(() => { if (tab !== selectedTab) setTab(tab) }, [tab, selectedTab, setTab])
+   const tabsId = useId()
+   const [activation, setActivation] = useState<string | null>(null)
+-  const [headerRef] = useState(props.createHeaderRef)
++  const notifyCatalogSlot = useCallback(() => {
++    queueMicrotask(() => document.dispatchEvent(new Event('ovia-installed-catalog')))
++  }, [])
++  const actionsHost = document.getElementById('ovia-plugin-actions')
++  const [selectedGroup, selectGroup] = useState('all')
++  const [query, setQuery] = useState('')
++  const [catalogCount, setCatalogCount] = useState(0)
++  useEffect(() => {
++    const catalog = document.getElementById('ovia-installed-count')
++    const sync = () => {
++      setQuery(actionsHost?.dataset.query?.trim().toLocaleLowerCase() ?? '')
++      setCatalogCount(Number(catalog?.dataset.count ?? 0))
++    }
++    sync()
++    const observer = new MutationObserver(sync)
++    if (actionsHost) observer.observe(actionsHost, {attributes:true, attributeFilter:['data-query']})
++    if (catalog) observer.observe(catalog, {attributes:true, attributeFilter:['data-count']})
++    return () => observer.disconnect()
++  }, [actionsHost])
++  const matches = (...values: (string | undefined)[]) => !query || values.some(value => value?.toLocaleLowerCase().includes(query))
+   useEffect(() => { ensure() }, [ensure])
+   // Installation highlights visible cards without changing the user's current page.
+   const { highlight, clearHighlight } = { highlight: state.highlight, clearHighlight: props.clearHighlight }
+   useEffect(() => {
+@@ -1597,16 +1616,18 @@
+   // unreadable selections remain manageable; Settings' Plugin list inspects the full Host inventory.
+   const listed = state.packages.filter(pkg => !HIDDEN_BUNDLES.has(pkg.name)
+     && (pkg.listedByDefault !== false || pkg.enabled || pkg.installed || rowsRunning(pkg))
+     && (pkg.installed || pkg.official || pkg.error !== undefined))
+-  const mine = listed.filter(pkg => !pkg.official)
+-  const official = listed.filter(pkg => pkg.official)
++  const matching = listed.filter(pkg => {
++    const {title, description} = packageText(pkg, resolveText)
++    return (pkg.installed || pkg.enabled || rowsRunning(pkg) || pkg.error !== undefined) && matches(pkg.name, title, description)
++  })
++  const mine = matching.filter(pkg => !pkg.official)
++  const official = matching.filter(pkg => pkg.official)
+   // Both lists read one order over the eligible bundles: the main list holds the always-held ones plus the held-back
+   // ones the profile enabled, and the More list holds the eligible ones, so enabling a bundle from the More list pins it
+   // to the main list without moving it among its neighbours there.
+   const ordered = orderOptionalBundles(official)
+-  const pinned = new Set(official.filter(pinnedToMainList).map(pkg => pkg.name))
+-  const extensions = ordered.filter(pkg => pinned.has(pkg.name))
+   const more = ordered
+   const loaded = state.status === 'ready' || state.status === 'error'
+   const refreshing = state.refreshStatus === 'refreshing'
+   const openPkg = view.kind === 'package' || view.kind === 'row'
+@@ -1616,9 +1637,9 @@
+   const openRow = view.kind === 'row' && openPkg !== undefined ? openPkg.rows.find(row => row.rowId === view.rowId) : undefined
+   const onInstalled = tab === INSTALLED_TAB
+   const showsCards = !onInstalled || (openPkg === undefined && openItem === undefined)
+   const detailFromMore = (view.kind === 'package' || view.kind === 'row')
+-    && (view.from === 'more' || (openPkg !== undefined && MORE_BUNDLES.includes(view.name) && !pinned.has(view.name)))
++    && view.from === 'more'
+   const showsMoreList = onInstalled && showsCards && (view.kind === 'more' || detailFromMore)
+   const showsMainList = showsCards && !showsMoreList
+   const installedCards = onInstalled && showsCards
+   const openPkgInMore = openPkg !== undefined && openPkg.official && detailFromMore
+@@ -1657,29 +1678,46 @@
+       onOpen={() => { setActivation(null); setView({ kind: 'package', name: pkg.name, ...showsMoreList ? { from: 'more' } : {} }) }}
+       onSetEnabled={(enabled) => { setBundleEnabled(pkg.name, enabled) }}
+     />
+   )
+-  const basicCards = ledger.items.map(item => (
++  const basicCards = ledger.items.filter(item => matches(item.id, item.label)).map(item => (
+     <ItemCard key={`item:${item.id}`} item={item} t={t} renderSlot={renderSlot} onOpen={() => { setView({ kind: 'item', id: item.id }) }} />
+   ))
+   const renderGroup = (id: 'basic' | 'extensions' | 'bundles', heading: string, cards: readonly ReactNode[]): ReactNode => {
+-    const offersMore = id === 'extensions' && more.length > 0
+-    if (cards.length === 0 && !offersMore) return null
++    if (cards.length === 0) return null
+     return (
+       <section className={css.group} data-plugin-scope="global" data-plugin-group={id}>
+         <div className={css.groupHead}>
+           <h3 className={css.groupTitle}>{heading}</h3>
+-          {offersMore ? (
+-            <Button size="sm" className={css.groupMore} onClick={() => { setView({ kind: 'more' }) }}>
+-              {t('moreAction')}<IconChevronRightOutlineRegular size={14} aria-hidden="true" />
+-            </Button>
+-          ) : null}
+         </div>
+         {cards.length > 0 ? <ul className={css.cards}>{cards}</ul> : null}
+       </section>
+     )
+   }
+ 
++  const actions = (
++    <div className={css.toolbar} data-plugin-toolbar data-plugin-header-part="toolbar" hidden={!onInstalled}>
++      {updates === undefined ? null : <span className={css.updatesNote} data-tone={updates.tone}>{updates.text}</span>}
++      <Tooltip label={t('refresh')} delayMs={500} focusDelayMs={500} side="bottom" portal disabled={!loaded || refreshing}>
++        <Button variant="outline" size="sm" className={css.addButton} aria-label={t('refresh')} aria-busy={refreshing}
++          disabled={!loaded || refreshing} onClick={props.refresh}
++          icon={refreshing ? <StateDot state="ongoing" size={13} /> : <IconRefreshOutlineRegular size={13} />}>
++          <span className={css.toolbarLabel}>{t('refresh')}</span>
++        </Button>
++      </Tooltip>
++      {state.install.requestId === undefined
++        ? <AddPluginMenu t={t} disabled={!loaded} openInstall={props.openInstall} renderSlot={renderSlot} />
++        : (
++          <Tooltip label={t('installViewTask')} side="bottom" delayMs={500} focusDelayMs={500} portal disabled={!loaded}>
++            <Button variant="primary" size="sm" className={css.addButton} icon={<IconPlusOutlineRegular size={13} />}
++              aria-label={t('installViewTask')} disabled={!loaded} onClick={props.openInstall}>
++              <span className={css.toolbarLabel}>{t('installViewTask')}</span>
++            </Button>
++          </Tooltip>
++        )}
++    </div>
++  )
++
+   return (
+     <section className={css.page} data-plugin-panel aria-busy={state.status === 'loading' || refreshing}>
+       {showsMoreList ? (
+         <header className={css.moreHead} data-window-drag>
+@@ -1691,45 +1729,10 @@
+       ) : null}
+       <div className={css.pageBody} data-plugin-body>
+         {showsMainList
+           ? (
+-            <div
+-              className={`${css.pageBar}${tabs.length > 0 ? ` ${css.pageBarWithTabs}` : ''}`}
+-              data-plugin-bar
+-              ref={headerRef}
+-            >
+-              <header className={css.pageHead} data-window-drag>
+-                <div className={css.pageHeading}>
+-                  <h1 className={css.pageTitle} data-plugin-header-part="title">{t('title')}</h1>
+-                  <div className={css.pageIntro} data-plugin-header-part="intro">
+-                    <span>{t('intro')}</span>
+-                    <Tooltip label={t('infoDescription')} side="bottom" delayMs={300} maxWidth={300} portal openOnClick>
+-                      <Button variant="ghost" size="sm" className={css.infoButton} aria-label={t('infoLabel')}>
+-                        <IconInfoOutlineRegular size={11} aria-hidden="true" />
+-                      </Button>
+-                    </Tooltip>
+-                  </div>
+-                </div>
+-                <div className={css.toolbar} data-plugin-toolbar data-plugin-header-part="toolbar" hidden={!onInstalled}>
+-                  {updates === undefined ? null : <span className={css.updatesNote} data-tone={updates.tone}>{updates.text}</span>}
+-                  <Tooltip label={t('refresh')} delayMs={500} focusDelayMs={500} side="bottom" portal disabled={!loaded || refreshing}>
+-                    <Button variant="outline" size="sm" className={css.addButton} aria-label={t('refresh')} aria-busy={refreshing}
+-                      disabled={!loaded || refreshing} onClick={props.refresh}
+-                      icon={refreshing ? <StateDot state="ongoing" size={13} /> : <IconRefreshOutlineRegular size={13} />}>
+-                      <span className={css.toolbarLabel}>{t('refresh')}</span>
+-                    </Button>
+-                  </Tooltip>
+-                  {state.install.requestId === undefined
+-                    ? <AddPluginMenu t={t} disabled={!loaded} openInstall={props.openInstall} renderSlot={renderSlot} />
+-                    : (
+-                      <Tooltip label={t('installViewTask')} side="bottom" delayMs={500} focusDelayMs={500} portal disabled={!loaded}>
+-                        <Button variant="primary" size="sm" className={css.addButton} icon={<IconPlusOutlineRegular size={13} />}
+-                          aria-label={t('installViewTask')} disabled={!loaded} onClick={props.openInstall}>
+-                          <span className={css.toolbarLabel}>{t('installViewTask')}</span>
+-                        </Button>
+-                      </Tooltip>
+-                    )}
+-                </div>
++            <>
++              {actionsHost ? createPortal(actions, actionsHost) : actions}
+                 {tabs.length > 0
+                   ? (
+                     <div className={css.pageTabs} data-plugin-header-part="tabs">
+                       <SegmentedTabs
+@@ -1745,10 +1748,9 @@
+                       />
+                     </div>
+                   )
+                   : null}
+-              </header>
+-            </div>
++            </>
+           )
+           : null}
+ 
+         {!onInstalled
+@@ -1841,22 +1843,34 @@
+         {onInstalled && loaded && openItem !== undefined
+           ? <ItemDetail form={formFor(openItem.id)} item={openItem} t={t} renderSlot={renderSlot} onBack={() => { setView({ kind: 'list' }) }} />
+           : null}
+         {loaded && installedCards
+-          ? basicCards.length === 0 && official.length === 0 && mine.length === 0 && state.status !== 'error'
+-            ? <div className={css.installedPanel} {...installedPanel}><p className={css.empty}>{t('empty')}</p></div>
+-            : (
++          ? (
+               <div className={css.installedPanel} {...installedPanel}>
+                 {showsMoreList ? (
+                   <section className={css.group} data-plugin-scope="global" data-plugin-group="more">
+                     <ul className={css.cards}>{more.map(packageCard)}</ul>
+                   </section>
+                 ) : (
+-                  <>
+-                    {renderGroup('basic', t('basicTitle'), basicCards)}
+-                    {renderGroup('extensions', t('extensionsTitle'), extensions.map(packageCard))}
+-                    {renderGroup('bundles', t('bundlesTitle'), mine.map(packageCard))}
+-                  </>
++                  <div className="ovia-plugin-browser">
++                    <nav className="ovia-plugin-categories" aria-label={t('title')}>
++                      {([
++                        ['all', actionsHost?.dataset.allLabel ?? t('title'), basicCards.length + more.length + mine.length + catalogCount],
++                        ['mine', actionsHost?.dataset.mineLabel ?? t('bundlesTitle'), mine.length + catalogCount],
++                      ] as const).map(([id, label, count]) => (
++                        <button key={id} type="button" aria-pressed={id === selectedGroup} onClick={() => selectGroup(id)}>
++                          {label}<span>{count}</span>
++                        </button>
++                      ))}
++                    </nav>
++                    <div className="ovia-plugin-sections">
++                      {(selectedGroup === 'all') && renderGroup('basic', t('basicTitle'), basicCards)}
++                      {(selectedGroup === 'all') && renderGroup('extensions', t('extensionsTitle'), more.map(packageCard))}
++                      {renderGroup('bundles', t('bundlesTitle'), mine.map(packageCard))}
++                      <div id="ovia-installed-catalog" ref={notifyCatalogSlot} hidden={!catalogCount} />
++                      {state.status !== 'error' && !catalogCount && !mine.length && (selectedGroup === 'mine' || (!basicCards.length && !more.length)) && <p className={css.empty} data-plugin-empty>{query ? actionsHost?.dataset.noMatch : t('empty')}</p>}
++                    </div>
++                  </div>
+                 )}
+                 {/* A failed package read trails the groups it left incomplete: right under the groups on a
+                     first-load failure, and after the kept cards when a refresh fails over stale data. */}
+                 {state.status === 'error' && !refreshing
+===================================================================
+--- a/dsh-client-ui-plugin-manager/src/client/locales.ts
++++ b/dsh-client-ui-plugin-manager/src/client/locales.ts
+@@ -85,10 +85,10 @@
+   installGitTemplateHint: '请替换为实际的 Git 仓库地址',
+   installPathTemplateHint: '请替换为本机插件目录的实际路径',
+   installGuideFill: '填入示例',
+   installGuideFillAria: '填入示例 {example}',
+-  installGuideSafety: '请确认插件来源可信。插件在本机以你的权限运行，来源不明的插件可能损坏 DeepSeek Harness，或读取和泄露你的数据。',
+-  installUpgradeNotice: '按需安装的官方插件会在版本与 DSH 不同时提供“更新”。其他插件请先卸载再安装新版。',
++  installGuideSafety: '请确认插件来源可信。插件在本机以你的权限运行，来源不明的插件可能损坏 Unui，或读取和泄露你的数据。',
++  installUpgradeNotice: '按需安装的官方插件会在版本与 Unui 不同时提供“更新”。其他插件请先卸载再安装新版。',
+   registryToggle: '安装源',
+   registryLegend: '从哪个 npm 源下载插件',
+   registryDefault: '默认安装源',
+   registryOfficial: 'npm 官方源',
+@@ -385,10 +385,10 @@
+   installGitTemplateHint: 'Replace this with the actual Git repository address.',
+   installPathTemplateHint: 'Replace this with the actual path to your local plugin directory.',
+   installGuideFill: 'Use example',
+   installGuideFillAria: 'Use the example {example}',
+-  installGuideSafety: 'Install only plugins you trust: they run with your permissions and can damage DeepSeek Harness or leak your data.',
+-  installUpgradeNotice: 'On-demand official plugins offer Update when their version differs from DSH. To update other plugins, uninstall and reinstall them.',
++  installGuideSafety: 'Install only plugins you trust: they run with your permissions and can damage Unui or leak your data.',
++  installUpgradeNotice: 'On-demand official plugins offer Update when their version differs from Unui. To update other plugins, uninstall and reinstall them.',
+   registryToggle: 'Registry',
+   registryLegend: 'The npm registry the plugin is downloaded from',
+   registryDefault: 'Default registry',
+   registryOfficial: 'Official npm registry',
+@@ -685,10 +685,10 @@
+   'installGitTemplateHint': '実際のGitリポジトリのアドレスに置き換えてください。',
+   'installPathTemplateHint': 'ローカルプラグインディレクトリの実際のパスに置き換えてください。',
+   'installGuideFill': '例を使用',
+   'installGuideFillAria': '例{example}を使用',
+-  'installGuideSafety': '信頼できるプラグインのみをインストールしてください。プラグインはあなたの権限で動作し、DeepSeek Harnessを破壊したりデータを漏洩させたりする可能性があります。',
+-  'installUpgradeNotice': 'オンデマンドの公式プラグインは、バージョンがDSHと異なる場合に更新を提供します。その他のプラグインを更新するには、アンインストールして再インストールしてください。',
++  'installGuideSafety': '信頼できるプラグインのみをインストールしてください。プラグインはあなたの権限で動作し、Unuiを破壊したりデータを漏洩させたりする可能性があります。',
++  'installUpgradeNotice': 'オンデマンドの公式プラグインは、バージョンがUnuiと異なる場合に更新を提供します。その他のプラグインを更新するには、アンインストールして再インストールしてください。',
+   'registryToggle': 'レジストリ',
+   'registryLegend': 'プラグインのダウンロード元のnpmレジストリ',
+   'registryDefault': 'デフォルトレジストリ',
+   'registryOfficial': '公式npmレジストリ',
+@@ -980,10 +980,10 @@
+   installGitTemplateHint: 'Reemplace esto con la dirección real del repositorio de Git.',
+   installPathTemplateHint: 'Reemplace esto con la ruta real a su directorio de complementos local.',
+   installGuideFill: 'ejemplo de uso',
+   installGuideFillAria: 'Utilice el ejemplo {example}',
+-  installGuideSafety: 'Instale sólo complementos en los que confíe: se ejecutan con sus permisos y pueden dañar DeepSeek Harness o filtrar sus datos.',
+-  installUpgradeNotice: 'Los complementos oficiales bajo demanda ofrecen actualización cuando su versión difiere de DSH. Para actualizar otros complementos, desinstálelos y vuelva a instalarlos.',
++  installGuideSafety: 'Instale sólo complementos en los que confíe: se ejecutan con sus permisos y pueden dañar Unui o filtrar sus datos.',
++  installUpgradeNotice: 'Los complementos oficiales bajo demanda ofrecen actualización cuando su versión difiere de Unui. Para actualizar otros complementos, desinstálelos y vuelva a instalarlos.',
+   registryToggle: 'Registro',
+   registryLegend: 'El registro npm desde el que se descarga el complemento',
+   registryDefault: 'Registro predeterminado',
+   registryOfficial: 'Registro oficial de npm',
+@@ -1277,10 +1277,10 @@
+   installGitTemplateHint: "Remplacez-le par l'adresse réelle du référentiel Git.",
+   installPathTemplateHint: 'Remplacez-le par le chemin réel vers votre répertoire de plugin local.',
+   installGuideFill: "Utiliser l'exemple",
+   installGuideFillAria: "Utilisez l'exemple {example}",
+-  installGuideSafety: "Installez uniquement les plugins en qui vous avez confiance : ils s'exécutent avec vos autorisations et peuvent endommager DeepSeek Harness ou divulguer vos données.",
+-  installUpgradeNotice: "Les plugins officiels à la demande proposent la mise à jour lorsque leur version diffère de DSH. Pour mettre à jour d'autres plugins, désinstallez-les et réinstallez-les.",
++  installGuideSafety: "Installez uniquement les plugins en qui vous avez confiance : ils s'exécutent avec vos autorisations et peuvent endommager Unui ou divulguer vos données.",
++  installUpgradeNotice: "Les plugins officiels à la demande proposent la mise à jour lorsque leur version diffère de Unui. Pour mettre à jour d'autres plugins, désinstallez-les et réinstallez-les.",
+   registryToggle: 'Registre',
+   registryLegend: 'Le registre npm à partir duquel le plugin est téléchargé',
+   registryDefault: 'Registre par défaut',
+   registryOfficial: 'Registre officiel npm',
+@@ -1574,10 +1574,10 @@
+   installGitTemplateHint: 'Ersetzen Sie dies durch die tatsächliche Git-Repository-Adresse.',
+   installPathTemplateHint: 'Ersetzen Sie dies durch den tatsächlichen Pfad zu Ihrem lokalen Plugin-Verzeichnis.',
+   installGuideFill: 'Beispiel verwenden',
+   installGuideFillAria: 'Verwenden Sie das Beispiel {example}',
+-  installGuideSafety: 'Installieren Sie nur Plugins, denen Sie vertrauen: Sie werden mit Ihren Berechtigungen ausgeführt und können DeepSeek Harness beschädigen oder Ihre Daten preisgeben.',
+-  installUpgradeNotice: 'Offizielle On-Demand-Plugins bieten Updates an, wenn ihre Version von DSH abweicht. Um andere Plugins zu aktualisieren, deinstallieren Sie sie und installieren Sie sie erneut.',
++  installGuideSafety: 'Installieren Sie nur Plugins, denen Sie vertrauen: Sie werden mit Ihren Berechtigungen ausgeführt und können Unui beschädigen oder Ihre Daten preisgeben.',
++  installUpgradeNotice: 'Offizielle On-Demand-Plugins bieten Updates an, wenn ihre Version von Unui abweicht. Um andere Plugins zu aktualisieren, deinstallieren Sie sie und installieren Sie sie erneut.',
+   registryToggle: 'Registrierung',
+   registryLegend: 'Die NPM-Registrierung, aus der das Plugin heruntergeladen wird',
+   registryDefault: 'Standardregistrierung',
+   registryOfficial: 'Offizielle npm-Registrierung',
+@@ -1871,10 +1871,10 @@
+   installGitTemplateHint: 'Замените это фактическим адресом репозитория Git.',
+   installPathTemplateHint: 'Замените это фактическим путем к вашему локальному каталогу плагина.',
+   installGuideFill: 'Используйте пример',
+   installGuideFillAria: 'Используйте пример {example}',
+-  installGuideSafety: 'Устанавливайте только те плагины, которым вы доверяете: они запускаются с вашими разрешениями и могут повредить DeepSeek Harness или привести к утечке ваших данных.',
+-  installUpgradeNotice: 'Официальные плагины по требованию предлагают обновление, если их версия отличается от DSH. Чтобы обновить другие плагины, удалите и переустановите их.',
++  installGuideSafety: 'Устанавливайте только те плагины, которым вы доверяете: они запускаются с вашими разрешениями и могут повредить Unui или привести к утечке ваших данных.',
++  installUpgradeNotice: 'Официальные плагины по требованию предлагают обновление, если их версия отличается от Unui. Чтобы обновить другие плагины, удалите и переустановите их.',
+   registryToggle: 'Реестр',
+   registryLegend: 'Реестр npm, из которого загружается плагин.',
+   registryDefault: 'Реестр по умолчанию',
+   registryOfficial: 'Официальный реестр npm',
+@@ -2168,10 +2168,10 @@
+   installGitTemplateHint: 'Substitua pelo endereço real do repositório Git.',
+   installPathTemplateHint: 'Substitua isso pelo caminho real para o diretório local do plugin.',
+   installGuideFill: 'Exemplo de uso',
+   installGuideFillAria: 'Use o exemplo {example}',
+-  installGuideSafety: 'Instale apenas plug-ins em que você confia: eles são executados com suas permissões e podem danificar DeepSeek Harness ou vazar seus dados.',
+-  installUpgradeNotice: 'Plug-ins oficiais sob demanda oferecem atualização quando sua versão é diferente de DSH. Para atualizar outros plug-ins, desinstale-os e reinstale-os.',
++  installGuideSafety: 'Instale apenas plug-ins em que você confia: eles são executados com suas permissões e podem danificar Unui ou vazar seus dados.',
++  installUpgradeNotice: 'Plug-ins oficiais sob demanda oferecem atualização quando sua versão é diferente de Unui. Para atualizar outros plug-ins, desinstale-os e reinstale-os.',
+   registryToggle: 'Registro',
+   registryLegend: 'O registro npm do qual o plugin é baixado',
+   registryDefault: 'Registro padrão',
+   registryOfficial: 'Registro oficial do npm',

@@ -1,0 +1,43 @@
+--- a/out/targets/archive.js
++++ b/out/targets/archive.js
+@@ -153,5 +153,9 @@
+         }
+         await (0, builder_util_1.unlinkIfExists)(outFile);
+-        args.push(outFile, options.withoutDir ? "." : path.basename(dirToArchive));
++        args.push(outFile);
++        if (!options.withoutDir && dirToArchive.endsWith(".app")) {
++            args.push(path.join(path.basename(dirToArchive), "Contents", "Info.plist"));
++        }
++        args.push(options.withoutDir ? "." : path.basename(dirToArchive));
+         if (options.excluded != null) {
+             for (const mask of options.excluded) {
+@@ -165,6 +169,29 @@
+             }
+         }
+         await (0, builder_util_1.exec)("zip", args, { cwd: options.withoutDir ? dirToArchive : path.dirname(dirToArchive) }, builder_util_1.debug7z.enabled);
++        // A child entry already creates its parent. Keep explicit entries for empty
++        // directories and directories with special permissions, and never follow symlinks.
++        if (!options.withoutDir && !options.excluded && dirToArchive.endsWith(".app")) {
++            const root = path.dirname(dirToArchive);
++            const redundant = [];
++            function visit(relative) {
++                const directory = path.join(root, relative);
++                const children = fs_extra_1.readdirSync(directory, { withFileTypes: true });
++                if (children.length && (fs_extra_1.statSync(directory).mode & 0o7777) === 0o755 && !/[\r\n]/.test(relative)) {
++                    redundant.push(relative + "/");
++                }
++                for (const child of children) {
++                    if (child.isDirectory()) visit(path.join(relative, child.name));
++                }
++            }
++            const harness = path.join(path.basename(dirToArchive), "Contents", "Resources", "harness");
++            if (fs_extra_1.existsSync(path.join(root, harness))) visit(harness);
++            if (redundant.length) {
++                require("node:child_process").execFileSync("/usr/bin/zip", ["-q", "-nw", "-d", outFile, "-@"], {
++                    input: redundant.join("\n") + "\n",
++                });
++            }
++        }
+     }
+     return outFile;
+ }

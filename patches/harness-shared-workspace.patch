@@ -1,0 +1,217 @@
+--- a/navigation.ts
++++ b/navigation.ts
+@@ -54,9 +54,9 @@
+    * notice unless a later navigation or disposal superseded the request.
+    */
+   openWorkspace(
+-    workspaceId: WorkspaceId,
++    workspaceId: WorkspaceId | undefined,
+     beforeOpen?: (sessionId: SessionId) => void,
+-    options?: Pick<StartSessionOptions, 'agentPreset'>,
++    options?: Pick<StartSessionOptions, 'agentPreset'> & { fresh?: boolean },
+   ): Promise<void>
+   /**
+    * Fork a Session without changing the current selection.
+@@ -84,7 +84,7 @@
+    * Open the Workspace blank `connectWorkspace` resolves, so New Session returns to that blank's
+    * unsent draft. A creation the Host refuses is shown through the Workspace notice and leaves the
+    * selection as it was.
+-   * @param workspaceId - explicit target; absent inherits the current or most recent Workspace.
++   * @param workspaceId - explicit target; absent opens an ungrouped conversation.
+    * @param options - initial content, the blank's preset, and `whenDraftExists`, which decides
+    * whether existing text or attachments are kept, replaced, or followed by the prompt.
+    */
+@@ -165,7 +165,7 @@
+ /** Implements Workspace archive and directory UI operations. */
+ class UiWorkspaceService extends Service implements UiWorkspace {
+   /** The latest in-flight connection per Workspace; a request joins it only when both name the same preset. */
+-  private readonly connecting = new Map<WorkspaceId, {
++  private readonly connecting = new Map<WorkspaceId | undefined, {
+     readonly agentPreset: string | undefined
+     readonly attempt: Promise<SessionId>
+   }>()
+@@ -213,18 +213,18 @@
+    * @param reuse - preset for the reused or created blank.
+    */
+   private async connectBlank(
+-    workspaceId: WorkspaceId,
++    workspaceId: WorkspaceId | undefined,
+     reuse: Pick<StartSessionOptions, 'agentPreset'>,
+   ): Promise<SessionId> {
+     const workspace = this.workspaces.list.getSnapshot().items
+       .find(item => item.workspaceId === workspaceId)
+-    if (workspace === undefined) {
++    if (workspaceId !== undefined && workspace === undefined) {
+       throw new Error(`uiWorkspace.connectWorkspace: unknown workspace ${workspaceId}`)
+     }
+     const inflight = this.connecting.get(workspaceId)
+     if (inflight !== undefined && inflight.agentPreset === reuse.agentPreset) return inflight.attempt
+ 
+-    const attempt = this.createInWorkspace(workspace, reuse).finally(() => {
++    const attempt = this.createBlank(workspace, reuse).finally(() => {
+       if (this.connecting.get(workspaceId)?.attempt === attempt) this.connecting.delete(workspaceId)
+     })
+     this.connecting.set(workspaceId, { agentPreset: reuse.agentPreset, attempt })
+@@ -232,18 +232,20 @@
+   }
+ 
+   /** Name the first reusable member blank; a requested preset also skips blanks listing another preset. */
+-  private createInWorkspace(workspace: WorkspaceView, options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
+-    const archived = this.workspaces.list.getSnapshot().archivedSessionIds
++  private async createBlank(workspace: WorkspaceView | undefined, options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
++    const cwd = workspace?.path ?? await window.oviaPluginHost.call('shared-workspace-directory')
++    const { items, archivedSessionIds } = this.workspaces.list.getSnapshot()
++    const groupedIds = new Set(workspace ? workspace.sessionIds : items.flatMap(item => item.sessionIds))
+     const sessions = this.sessions.list.getSnapshot()
+     const blank = sessions.ids.find((id) => {
+       const summary = sessions.byId[id]
+       const listed = summary?.projectionValues?.agentPreset
+-      return summary !== undefined && summary.blank && summary.cwd === workspace.path
+-        && workspace.sessionIds.includes(id) && !archived.includes(id)
++      return summary !== undefined && summary.blank && summary.cwd === cwd && !archivedSessionIds.includes(id)
++        && (workspace ? groupedIds.has(id) : !groupedIds.has(id))
+         && (options.agentPreset === undefined || typeof listed !== 'string' || listed === options.agentPreset)
+     })
+     return this.createNamed({
+-      workspaceId: workspace.workspaceId,
++      ...(workspace ? { workspaceId: workspace.workspaceId } : { cwd }),
+       ...(blank === undefined ? {} : { sessionId: blank }),
+       ...(options.agentPreset === undefined ? {} : { agentPreset: options.agentPreset }),
+     })
+@@ -255,7 +257,8 @@
+    * its projections are reloaded so the row reflects its log.
+    */
+   private async createNamed(request: {
+-    readonly workspaceId: WorkspaceId
++    readonly workspaceId?: WorkspaceId
++    readonly cwd?: string
+     readonly sessionId?: SessionId
+     readonly agentPreset?: string
+   }): Promise<SessionId> {
+@@ -295,22 +298,29 @@
+   }
+ 
+   openWorkspace(
+-    workspaceId: WorkspaceId,
++    workspaceId: WorkspaceId | undefined,
+     beforeOpen?: (sessionId: SessionId) => void,
+-    options: Pick<StartSessionOptions, 'agentPreset'> = {},
++    options: Pick<StartSessionOptions, 'agentPreset'> & { fresh?: boolean } = {},
+   ): Promise<void> {
+     return this.openWorkspaceSession(workspaceId, beforeOpen, options)
+   }
+ 
+   private async openWorkspaceSession(
+-    workspaceId: WorkspaceId,
++    workspaceId: WorkspaceId | undefined,
+     beforeOpen: ((sessionId: SessionId) => void) | undefined,
+-    reuse: Pick<StartSessionOptions, 'agentPreset'>,
++    reuse: Pick<StartSessionOptions, 'agentPreset'> & { fresh?: boolean },
+   ): Promise<void> {
+     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
+     let sessionId: SessionId
+     try {
+-      sessionId = await this.connectBlank(workspaceId, reuse)
++      if (reuse.fresh) {
++        const location = workspaceId === undefined
++          ? { cwd: await window.oviaPluginHost.call('shared-workspace-directory') }
++          : { workspaceId }
++        sessionId = await this.createNamed({ ...location, ...(reuse.agentPreset && { agentPreset: reuse.agentPreset }) })
++      } else {
++        sessionId = await this.connectBlank(workspaceId, reuse)
++      }
+     } catch (error: unknown) {
+       // Reported here, not in connectWorkspace: startup restoration calls that
+       // directly and stays console-only.
+@@ -339,25 +349,7 @@
+     const draftOptions = options === undefined ? undefined : draft
+     const initializeDraft = draftOptions !== undefined && (draftOptions.prompt !== undefined
+       || (draftOptions.whenDraftExists ?? (draftOptions.clearPreviousDraft === true ? 'replace' : 'keep')) === 'replace')
+-    const workspace = this.workspaces.list.getSnapshot()
+-    const sessions = this.sessions.list.getSnapshot()
+-    const current = this.mainReference?.sessionId
+-    const currentWorkspaceId = current === undefined
+-      ? undefined
+-      : workspace.items.find(item => item.sessionIds.includes(current))?.workspaceId
+-    const recent = workspace.phase === 'ready' && sessions.phase === 'ready'
+-      ? recentWorkspace(workspace.items, sessions.byId)
+-      : undefined
+-    const target = workspaceId ?? currentWorkspaceId ?? recent
+-    if (target === undefined) {
+-      if (initializeDraft) {
+-        this.notify({ kind: 'createFailed', message: this.ctx.locale.bind('workspace')('draft.workspaceRequired') })
+-        return
+-      }
+-      this.clearMain()
+-      return
+-    }
+-    const opening = this.openWorkspace(target, initializeDraft ? (id) => {
++    const opening = this.openWorkspaceSession(workspaceId, initializeDraft ? (id) => {
+       const binding = this.sessions.binding(id)
+       if (binding === undefined) this.draftPreparationFailed()
+       this.prepareDraft(binding, draftOptions)
+@@ -468,7 +460,8 @@
+       this.replaceMain(saved.subagentAddress, this.lifetime.signal, 'preserve')
+       return
+     }
+-    const summary = saved.sessionId === undefined ? undefined : sessions.byId[saved.sessionId]
++    const summary = saved.sessionId === undefined || workspaces.archivedSessionIds.includes(saved.sessionId)
++      ? undefined : sessions.byId[saved.sessionId]
+     const workspace = summary === undefined ? undefined
+       : workspaces.items.find(item => item.sessionIds.includes(summary.id))
+     if (summary !== undefined && (!summary.blank || workspace === undefined)) {
+@@ -482,24 +475,11 @@
+       && !workspaces.archivedSessionIds.includes(summary.id)) {
+       sessionId = await this.restoreBlank(workspace.workspaceId, summary.id)
+     }
+-    let target = workspace?.workspaceId ?? recentWorkspace(workspaces.items, sessions.byId)
+-    if (target === undefined && workspaces.items.length === 0 && sessions.ids.length === 0) {
+-      const prepared = await this.initializeDefaultWorkspace(navigation)
+-      if (navigation.aborted) return
+-      target = prepared?.workspaceId
+-    }
+-    if (sessionId === undefined && target !== undefined) sessionId = await this.connectWorkspace(target)
++    if (sessionId === undefined && !navigation.aborted) {
++      sessionId = await this.connectBlank(workspace?.workspaceId, {})
++    }
+     if (sessionId !== undefined && !navigation.aborted) {
+       this.replaceMain(sessionId, navigation, 'preserve')
+-    }
+-  }
+-
+-  private async initializeDefaultWorkspace(signal: AbortSignal): Promise<WorkspaceView | undefined> {
+-    try {
+-      return await this.workspaces.initializeDefault(signal)
+-    } catch (_error: unknown) {
+-      if (!signal.aborted) this.notify({ kind: 'defaultWorkspaceFailed' })
+-      return undefined
+     }
+   }
+ 
+@@ -573,26 +553,4 @@
+   return error instanceof Error ? error.message : String(error)
+ }
+ 
+-/** Stable tie-breaking follows Host Workspace order. */
+-function recentWorkspace(
+-  workspaces: readonly WorkspaceView[],
+-  sessions: SessionListState['byId'],
+-): WorkspaceId | undefined {
+-  let selected: WorkspaceId | undefined
+-  let selectedTime = Number.NEGATIVE_INFINITY
+-  for (const workspace of workspaces) {
+-    let latest = Number.NEGATIVE_INFINITY
+-    for (const sessionId of workspace.sessionIds) {
+-      const session = sessions[sessionId]
+-      if (session !== undefined) latest = Math.max(latest, session.updatedAt)
+-    }
+-    if (latest === Number.NEGATIVE_INFINITY) latest = Date.parse(workspace.createdAt)
+-    if (selected === undefined || latest > selectedTime) {
+-      selected = workspace.workspaceId
+-      selectedTime = latest
+-    }
+-  }
+-  return selected
+-}
+-
+ export { UiWorkspaceService }

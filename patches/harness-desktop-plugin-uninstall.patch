@@ -1,0 +1,40 @@
+===================================================================
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -3089,17 +3089,24 @@
+ 		* @returns Removal diagnostics and the remaining profile state.
+ 		*/
+ 		removeBundle(name) {
+ 			return this.change(async (result) => {
++				let desktopUnloaded = false;
+ 				if (!await this.configure(async () => {
+ 					const bundle = (await this.listBundles()).find((item) => item.name === name);
+ 					if (bundle === void 0 || !bundle.removable) throw new ManagementFailure("not-removable");
+-					if (this.ownerContext.get("hmr") === void 0 && (this.profile.startedBundles.includes(name) || bundle.error === void 0 && this.bundleRows(name).some((row) => [...this.ctx.loader.entries()].some((entry) => entry.options.id === row.id && entry.fiber !== void 0)))) throw new ManagementFailure("stop-profile");
++					const inUse = this.profile.startedBundles.includes(name) || bundle.error === void 0 && this.bundleRows(name).some((row) => [...this.ctx.loader.entries()].some((entry) => entry.options.id === row.id && entry.fiber !== void 0));
++					const unload = inUse && this.ownerContext.get("hmr") === void 0;
++					if (unload && !this.profile.unloadDesktopBundle) throw new ManagementFailure("stop-profile");
+ 					const contributions = bundle.error === void 0 ? this.bundleRows(name) : [];
+ 					if (bundle.enabled) {
+ 						await this.selectBundle(name, false);
+-						Object.assign(result, await this.reload());
++						if (!unload) Object.assign(result, await this.reload());
+ 					}
++					if (unload) {
++						Object.assign(result, await this.profile.unloadDesktopBundle(name));
++						desktopUnloaded = true;
++					}
+ 					if ([...this.ctx.loader.entries()].some((entry) => entry.fiber?.uid != null && contributions.some((row) => row.id === entry.options.id && row.name === entry.options.name))) throw new ManagementFailure("bundle-in-use");
+ 					return bundle.installed;
+ 				})) return;
+ 				const registry = this.installedFrom.has(name) ? this.installedFrom.get(name) : this.configuredRegistries.registry;
+@@ -3110,8 +3117,9 @@
+ 				]);
+ 				if (result.packageResult.exitCode !== 0 || result.packageResult.timedOut === true) throw new Error(result.packageResult.output);
+ 				this.installedFrom.delete(name);
+ 				Object.assign(result, await this.configure(() => this.publishAndReload()));
++				if (desktopUnloaded) return "applied";
+ 			}, {
+ 				stage: "remove",
+ 				target: name
+ 			}, "remove");

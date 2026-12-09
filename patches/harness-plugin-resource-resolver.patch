@@ -1,0 +1,32 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1,4 +1,4 @@
+-import { createRequire, isBuiltin } from "node:module";
++import { createRequire, isBuiltin, registerHooks } from "node:module";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ import fs, { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+ import { inspect, parseEnv } from "node:util";
+@@ -2917,7 +2917,22 @@
+ */
+ function resolvePluginResource(specifier, parentURL) {
+ 	const loader = ModuleLoader.fromInternal();
+-	if (loader === void 0) throw new Error("Plugin metadata requires the Node module resolver");
++	if (loader === void 0) {
++		// Electron may not expose Node's internal loader. Resolve using the active
++		// ESM hooks and import conditions, anchored at the plugin's owning profile.
++		const hook = registerHooks({
++			resolve(request, context, next) {
++				if (request === specifier && context.parentURL === import.meta.url)
++					return next(request, { ...context, parentURL });
++				return next(request, context);
++			}
++		});
++		try {
++			return fileURLToPath(import.meta.resolve(specifier));
++		} finally {
++			hook.deregister();
++		}
++	}
+ 	return fileURLToPath((loader.version === "v2" ? loader.resolveSync(parentURL, {
+ 		specifier,
+ 		attributes: {}

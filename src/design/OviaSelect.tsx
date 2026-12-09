@@ -1,0 +1,459 @@
+import { listStyles } from './layoutStyles'
+import React, { type JSX } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Combobox, useCombobox } from '@mantine/core'
+import { IconCheck, IconChevronDown } from '@tabler/icons-react'
+import { cn } from '../utils/cn'
+import { OVIA_OVERLAY_Z_INDEX } from './overlayLayers'
+import { fittedOptionsHeight } from './anchoredPopoverPlacement'
+import { OviaIdentityIcon, type OviaIdentityIconSource } from './OviaIdentityIcon'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
+
+/**
+ * OviaSelect —— 设计系统的「选择面板」组件（27 个文件在用，是本仓选择器的主力）。
+ *
+ * 为什么不用原生 <select>：原生下拉点开是 OS 框，字体/圆角/阴影/选中态全不受控、长列表大块留白，
+ * 跟设计语言割裂。这里基于 Mantine `Combobox`（官方原语，R5：定位/翻向/键盘/点外关闭都由它处理），
+ * 只把「选项渲染」换成 token 化的紧凑行：当前值在触发 pill 上，**对勾在选项最右**。
+ *
+ * 触发形态统一为一个 pill：`[可选小标签] [当前值] [可选徽标] ▾`。所有调用点丢掉自己的
+ * label+原生 select，改用本组件 → 视觉一致、以后只改这一个文件。
+ */
+
+export type OviaSelectTone = 'accent' | 'muted' | 'danger'
+
+export type OviaSelectOption = {
+  value: string
+  label: string
+  group?: string
+  /** Local model-brand or provider-route mark. Never fetches a remote favicon. */
+  icon?: OviaIdentityIconSource
+  /** 选项右侧附加文字（如价格、模板/通用），在对勾左边。 */
+  trailing?: string
+  trailingTone?: OviaSelectTone
+  /**
+   * 行尾供应商 chip：同名模型折成一行后，「这一行能走哪几家」就靠它表达（第一个=当前生效那家）。
+   *
+   * 与 `trailing` **互斥**：两者都在的话，同一件事（走哪家）会有两个说法，而且窄下拉里
+   * 它们会一起把模型名挤没——2026-09-06 真机实测，三行只剩「[图标] 3 家 (APIMart)(Kie)(RunningHub)」，
+   * 模型名一个字都不剩。调用方要 chips 就别给 trailing。
+   */
+  chips?: Array<{ value: string; label: string; active?: boolean }>
+  /**
+   * 行左的 Tabler 图标（ReactNode，调用方给：设计系统组件不该知道「文生视频」该用哪个图标）。选中项的图标也画在触发器上。
+   * 和 `icon`（模型品牌 / 供应商标）是两件事：那个是身份标，这个是动作 / 种类的示意。
+   */
+  glyph?: React.ReactNode
+  /** 名字下面一行小字（如方式菜单「1 张图当开头」「已放 3 张，首尾帧最多 2 张」）。置灰的行名字变淡、小字照常清楚——它在说为什么点不了。 */
+  description?: string
+  disabled?: boolean
+  /** 整行减淡（仍可点）——「能选但眼下不建议」，如近期连败的模型沉底后。 */
+  dimmed?: boolean
+  more?: boolean
+  /** 选项下方画一条细分隔线（如模型菜单顶部「自动 · 实际模型名」与下方平铺模型列表之间）。 */
+  dividerAfter?: boolean
+  /** 拍板图元素锚点（渲染为 `data-board`）。 */
+  boardAnchor?: string
+}
+
+export type OviaSelectProps = {
+  value: string
+  options: OviaSelectOption[]
+  onChange: (value: string) => void
+  /** Optional click handler for row-end chips; chip clicks do not select the row itself. */
+  onChipChange?: (optionValue: string, chipValue: string) => void
+  ariaLabel: string
+  'aria-describedby'?: string
+  'aria-invalid'?: React.AriaAttributes['aria-invalid']
+  id?: string
+  /** pill 内左侧小灰标签：比例 / 模式 / 画幅… */
+  leadingLabel?: string
+  /** 无选中值时触发上的占位（如「选择模型」「自动选模型」）。 */
+  placeholder?: string
+  /** 触发 pill 上、值右侧的小徽标（如模型芯片的「模板 / 通用」）。 */
+  triggerBadge?: { text: string; tone?: OviaSelectTone }
+  /** sm = 28px 高（默认，画布参数）；xs = 24px（时间轴/紧凑工具条）。 */
+  size?: 'sm' | 'xs' | 'field'
+  /** 长值（模型名）截断上限 px。 */
+  triggerMaxWidth?: number
+  /**
+   * 触发 pill 的**宽度下限**（CSS 长度，如 `calc(8ch + 56px)`）。
+   *
+   * 为什么需要它：`flex-shrink` 只说了「谁先让位」，没说「让到哪儿为止」。给了优先级不给下限，
+   * 最先让位的那枚就会被一路压到 0——2026-09-17 分镜底栏的模型胶囊被压成一颗图标、型号名一个字
+   * 不剩，就是这条缺口（§1.5.4「模型是一等决策，不许埋」）。传了它，值区照旧 `truncate`，
+   * 但整枚不会再缩到没字。
+   */
+  triggerMinWidth?: string | number
+  disabled?: boolean
+  title?: string
+  className?: string
+  /** Long/model-file enums use a searchable, wrapping list; short selectors keep their compact layout. */
+  searchable?: boolean
+  /** 搜索框自定义占位文案（如模型下拉「搜模型」）。缺省用 `common.searchOptions`。 */
+  searchPlaceholder?: string
+  /** 触发器按钮上的拍板图锚点（渲染为 `data-board`）。 */
+  boardAnchor?: string
+  /** Nested floating panels own their portal so outside-click handling and scrolling stay correct. */
+  portalTarget?: React.RefObject<HTMLElement | null>
+  /**
+   * 下拉朝哪边长。默认 `start`（左对齐触发器，向右长）。
+   *
+   * `end` 用在**窄列里靠右的触发器**上（2026-09-17，W-05）：下拉宽度是内容驱动的
+   * （`width="max-content"`，最宽可到 280/380px），而分镜行所在的列在 1280 视口下只有 ~570px。
+   * 左对齐 + 向右长 = 浮层画到右侧 Agent 面板上，盖住那里的卡。floating-ui 的 `shift`
+   * 钳的是**视口**边界，不是这一列的边界，所以它不会帮忙。右对齐让它朝列内长。
+   */
+  dropdownAlign?: 'start' | 'end'
+  dropdownSide?: 'top' | 'bottom'
+  /**
+   * 列表底部的一行动作——**不是一个选项**，点它不选中任何值。
+   *
+   * 给「在这个列表本身上做点什么」用（第一个用例：模型框底部的「隐藏模型」）。与「更多」那行
+   * 同一处摆放、同一种形态，所以它不会长成下拉里的第二种心智。图标由调用方给：
+   * 这是设计系统组件，不该知道「隐藏」该用哪个图标。
+   */
+  footerAction?: { label: string; icon?: React.ReactNode; onSelect: () => void }
+  /** 下拉最上面的小标题（如「生成方式」）：不是选项，键盘导航不进它。 */
+  heading?: string
+  /**
+   * 触发器只画选中项的图标、不画字（生成底栏挤的时候方式格让成图标，见 composerBarYield.ts）。
+   * 选中项没有图标就照旧画字（不出空触发器）。收起时全名在悬停提示（设计系统 Tooltip）和读屏说明里。
+   */
+  triggerIconOnly?: boolean
+}
+
+const SURFACE_SHADOW = 'var(--workbench-shadow-pop)'
+/**
+ * 行尾最多摆几个 chip。超出的收成「+N」——不是为了好看，是为了**模型名优先**：
+ * chip 是 `shrink-0`，摆多少个就从名字那里扣多少宽，第 4 个之后扣掉的比它带来的信息多。
+ * 真要看全哪几家，选中该模型后第二段「供应商」下拉里一家不少。
+ */
+const MAX_ROW_CHIPS = 3
+/** 有 chip 的行更宽：默认 280 是给「名字 + 一个附注」算的，塞下 3 个 chip 后名字会被挤没。 */
+const DROPDOWN_MAX_WIDTH = 280
+const DROPDOWN_MAX_WIDTH_WITH_CHIPS = 380
+/** 带一句说明的行（方式菜单）：说明最长约 30 个汉字 / 60 个字母，340 宽里最多两行、不截断（边界样张 K5）。 */
+const DROPDOWN_MAX_WIDTH_WITH_DESCRIPTION = 340
+/** 带品牌图的行（模型菜单）：图方块 28 + 一行说明，340 放不下「文生/图生/首尾帧/参考 · 最高 1080p · 最长 30 秒」。 */
+const DROPDOWN_MAX_WIDTH_WITH_RICH_ROWS = 400
+/**
+ * 组件自己的一条规则（不是调用方的开关，2026-11-14 方向检查）：选项不超过这么多行的菜单整个露出、不滚；
+ * 超过的照旧按固定最高（380 / 240）在菜单里滚。起因：方式菜单六行带说明，固定 240 时第 6 行只露半行。
+ */
+export const OVIA_SELECT_WHOLE_ROWS = 8
+
+function toneClass(tone: OviaSelectTone | undefined, kind: 'badge' | 'trailing'): string {
+  if (tone === 'accent') return 'bg-ovia-accent-soft text-ovia-accent'
+  if (tone === 'danger') return 'text-workbench-danger'
+  if (kind === 'badge') return 'bg-ovia-ink-10 text-ovia-ink-60'
+  return 'text-ovia-ink-40'
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- 量宽必须复用绘制组件的定义，校准测试防止两者漂移。
+export function oviaSelectTriggerText(selected: OviaSelectOption | undefined, value: string, fallback: string): string {
+  return selected?.label ?? (value || fallback)
+}
+
+export function OviaSelect({
+  value,
+  options,
+  onChange,
+  onChipChange,
+  ariaLabel,
+  'aria-describedby': descriptionId,
+  'aria-invalid': invalid,
+  id,
+  leadingLabel,
+  placeholder,
+  triggerBadge,
+  size = 'sm',
+  triggerMaxWidth,
+  triggerMinWidth,
+  disabled,
+  title,
+  className,
+  searchable = false,
+  searchPlaceholder,
+  boardAnchor,
+  portalTarget,
+  dropdownSide = 'bottom',
+  dropdownAlign = 'start',
+  footerAction,
+  heading,
+  triggerIconOnly = false,
+}: OviaSelectProps): JSX.Element {
+  const { t } = useTranslation()
+  const [more, setMore] = React.useState(false)
+  const [search, setSearch] = React.useState('')
+  const combobox = useCombobox({
+    onDropdownClose: () => {
+      combobox.resetSelectedOption()
+      setSearch('')
+      setMore(false)
+    },
+  })
+  const wasOpen = React.useRef(false)
+  React.useLayoutEffect(() => {
+    // Closing removes the focused search input. Restore only orphaned focus; a clicked field owns its focus.
+    // No deferred focusTarget timer: that would steal focus after the user's next click.
+    if (searchable && wasOpen.current && !combobox.dropdownOpened && document.activeElement === document.body) {
+      combobox.targetRef.current?.focus()
+    }
+    wasOpen.current = combobox.dropdownOpened
+  }, [combobox.dropdownOpened, combobox.targetRef, searchable])
+  const selected = React.useMemo(() => options.find((option) => option.value === value), [options, value])
+  const triggerText = oviaSelectTriggerText(selected, value, placeholder || t('common.select'))
+  const hasRichRows = React.useMemo(() => options.some((option) => option.icon && option.description), [options])
+  const heightClass = { xs: 'h-6', sm: 'h-7', field: 'h-9 w-full rounded-field px-3' }[size]
+  const query = search.trim().toLocaleLowerCase()
+  const visibleOptions = React.useMemo(
+    () =>
+      searchable && query
+        ? options.filter((option) => option.label.toLocaleLowerCase().includes(query))
+        : options.filter((option) => more || !option.more || option.value === value),
+    [options, searchable, query, more, value],
+  )
+  const hasChips = React.useMemo(() => options.some((option) => (option.chips?.length ?? 0) > 0), [options])
+  const optionsRef = React.useRef<HTMLDivElement | null>(null)
+  // 行数不超过 OVIA_SELECT_WHOLE_ROWS 才挂 size 中间件、去掉固定最高；超过的菜单中间件和类名都和今天一样。
+  const showWhole = visibleOptions.length <= OVIA_SELECT_WHOLE_ROWS
+  const rowFit = showWhole ? {
+    apply: ({ availableHeight }: { availableHeight: number }) => {
+      const list = optionsRef.current
+      if (list) list.style.maxHeight = `${fittedOptionsHeight(list, availableHeight)}px`
+    },
+  } : undefined
+  // 搜索把行数从 ≤8 筛回 >8 时，把整露时写上的高度摘掉，交回固定最高。
+  React.useLayoutEffect(() => {
+    if (!showWhole && optionsRef.current) optionsRef.current.style.maxHeight = ''
+  }, [showWhole])
+
+  // keepMounted 模式下点开菜单只改 dropdownOpened，选项数据未变时不重跑 200+ 行 JSX 构造与对比。
+  const renderedOptionElements = React.useMemo(
+    () =>
+      visibleOptions.map((option, index) => {
+        const isSel = option.value === value
+        return (
+          <React.Fragment key={option.value}>
+            {option.group && option.group !== visibleOptions[index - 1]?.group ? <Combobox.Header>{option.group}</Combobox.Header> : null}
+            <Combobox.Option
+              value={option.value}
+              disabled={option.disabled}
+              active={isSel}
+              data-board={option.boardAnchor}
+              title={option.description ? `${option.label} · ${option.description}` : option.label}
+              {...(option.disabled && option.description ? { style: { opacity: 1 } } : {})}
+            >
+              <span className={cn('flex min-w-0 items-center gap-2 w-full', option.dimmed ? 'opacity-45' : '', option.description ? 'py-1.5' : '')}>
+                {option.icon ? <OviaIdentityIcon icon={option.icon} size={option.description ? 'lg' : 'md'} /> : null}
+                {option.glyph ? <span className={cn('grid shrink-0 place-items-center self-start pt-px', option.disabled ? 'text-ovia-ink-30' : 'text-ovia-ink-60')} aria-hidden>{option.glyph}</span> : null}
+                {option.description ? (
+                  <span className={listStyles.labelColumn}>
+                    <span
+                      data-ovia-select-option-label
+                      className={cn('min-w-0 truncate text-caption', option.disabled ? 'text-ovia-ink-30' : isSel ? 'text-ovia-ink font-semibold' : 'text-ovia-ink-80')}
+                    >
+                      {option.label}
+                    </span>
+                    <span data-ovia-select-option-description className={cn('min-w-0 text-micro leading-tight text-ovia-ink-60', (option.icon || hasRichRows) ? 'truncate' : 'whitespace-normal text-balance')}>{option.description}</span>
+                  </span>
+                ) : (
+                  <span
+                    data-ovia-select-option-label
+                    className={cn('min-w-0 flex-1 text-caption', searchable ? 'whitespace-normal break-all py-1' : 'truncate', isSel ? 'text-ovia-ink font-semibold' : 'text-ovia-ink-80')}
+                  >
+                    {option.label}
+                  </span>
+                )}
+                {option.trailing ? (
+                  <span
+                    title={option.trailing}
+                    className={cn('shrink-0 max-w-[96px] truncate text-micro leading-none px-1.5 py-[1px] rounded-pill', toneClass(option.trailingTone, 'trailing'))}
+                  >
+                    {option.trailing}
+                  </span>
+                ) : null}
+                {option.chips?.length ? (
+                  <span className="flex shrink-0 items-center gap-1">
+                    {option.chips.slice(0, MAX_ROW_CHIPS).map((chip) => (
+                      <button
+                        key={chip.value}
+                        type="button"
+                        title={chip.label}
+                        aria-label={chip.label}
+                        aria-pressed={chip.active}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          onChipChange?.(option.value, chip.value)
+                        }}
+                        className={cn(
+                          'max-w-[76px] truncate rounded-pill border px-1.5 py-[1px] text-micro leading-none transition-colors',
+                          chip.active ? 'border-transparent bg-ovia-accent-soft text-ovia-ink' : 'border-ovia-line text-ovia-ink-40 hover:border-ovia-ink-30 hover:text-ovia-accent',
+                          'cursor-pointer',
+                        )}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                    {option.chips.length > MAX_ROW_CHIPS ? (
+                      <span className="text-micro leading-none text-ovia-ink-40">
+                        {t('common.plusMore', { count: option.chips.length - MAX_ROW_CHIPS })}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+                <span className={cn('shrink-0 w-3.5 grid place-items-center', isSel ? '' : 'invisible')} aria-hidden>
+                  <IconCheck size={14} stroke={1.6} className="text-ovia-accent" aria-hidden />
+                </span>
+              </span>
+            </Combobox.Option>
+            {option.dividerAfter && index < visibleOptions.length - 1 ? <div className="mx-2 my-1 h-px bg-ovia-line-soft" aria-hidden="true" /> : null}
+          </React.Fragment>
+        )
+      }),
+    [visibleOptions, value, hasRichRows, searchable, onChipChange, t],
+  )
+
+  // 只画图标：选中项真有图标才收（没有就照旧画字，不出空触发器）。
+  const iconOnly = triggerIconOnly && Boolean(selected?.icon || selected?.glyph)
+  const triggerButton = (
+    <button
+      type="button"
+      id={id}
+      aria-describedby={descriptionId}
+      aria-invalid={invalid}
+      aria-label={ariaLabel}
+      data-board={boardAnchor}
+      title={iconOnly ? undefined : title ?? selected?.label ?? (value || undefined)}
+      {...(iconOnly ? { 'aria-description': selected?.label } : {})}
+      disabled={disabled}
+      onClick={() => combobox.toggleDropdown()}
+      className={cn(
+        'inline-flex min-w-0 items-center gap-1 pl-2.5 pr-2 rounded-pill border border-ovia-line bg-ovia-paper',
+        'cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
+        'focus:outline-none focus-visible:border-ovia-ink-40 hover:border-ovia-ink-20',
+        heightClass,
+        className,
+      )}
+      style={triggerMinWidth === undefined ? undefined : { minWidth: triggerMinWidth }}
+    >
+      {leadingLabel ? (
+        <span className="shrink-0 text-micro leading-none text-ovia-ink-40">{leadingLabel}</span>
+      ) : null}
+      {selected?.icon ? <OviaIdentityIcon icon={selected.icon} /> : null}
+      {selected?.glyph ? <span className="grid shrink-0 place-items-center text-ovia-ink-60" aria-hidden>{selected.glyph}</span> : null}
+      {iconOnly ? null : (
+        <span
+          className="min-w-0 truncate text-caption text-ovia-ink-80"
+          style={triggerMaxWidth ? { maxWidth: triggerMaxWidth } : undefined}
+        >
+          {triggerText}
+        </span>
+      )}
+      {triggerBadge ? (
+        <span className={cn('shrink-0 text-micro leading-none px-1.5 py-[1px] rounded-pill', toneClass(triggerBadge.tone, 'badge'))}>
+          {triggerBadge.text}
+        </span>
+      ) : null}
+      <IconChevronDown size={12} stroke={1.6} className="shrink-0 text-ovia-ink-40 pointer-events-none" aria-hidden />
+    </button>
+  )
+
+  const combo = (
+    <Combobox
+      store={combobox}
+      withinPortal
+      keepMounted={!searchable}
+      portalProps={{ target: portalTarget?.current ?? undefined }}
+      // 宽度内容驱动：默认 Mantine 把下拉宽锁成触发 pill 的宽（如「比例」pill 仅 ~67px），
+      // 选项标签（auto/1:1/16:9…）被 truncate 成空 → 看着「点开是空白」。改 max-content 后
+      // 下拉跟着最长选项自然撑开；超长模型名由 maxWidth + 选项内 truncate 兜底，不会撑成怪物。
+      width="max-content"
+      position={`${dropdownSide}-${dropdownAlign}`}
+      offset={6}
+      zIndex={OVIA_OVERLAY_Z_INDEX.popover}
+      middlewares={rowFit ? { flip: true, shift: true, size: rowFit } : { flip: true, shift: true }}
+      onOptionSubmit={(val) => {
+        onChange(val)
+        combobox.closeDropdown()
+      }}
+      styles={{
+        dropdown: {
+          padding: 4,
+          maxWidth: hasRichRows ? DROPDOWN_MAX_WIDTH_WITH_RICH_ROWS : hasChips ? DROPDOWN_MAX_WIDTH_WITH_CHIPS : options.some((option) => option.description) ? DROPDOWN_MAX_WIDTH_WITH_DESCRIPTION : DROPDOWN_MAX_WIDTH,
+          border: '1px solid var(--ovia-line)',
+          borderRadius: 'var(--ovia-radius-lg)',
+          background: 'var(--ovia-paper)',
+          boxShadow: SURFACE_SHADOW,
+        },
+        option: {
+          padding: '0 8px 0 9px',
+          minHeight: 30,
+          borderRadius: 'var(--ovia-radius-sm)',
+          // Mantine Option 是普通块级：minHeight 30 下内容顶在上沿（label/附注/对勾不垂直居中）。
+          // 自己 flex 居中；水平布局仍由内层 span 管。
+          display: 'flex',
+          alignItems: 'center',
+        },
+      }}
+    >
+      <Combobox.Target>
+        {iconOnly ? <TooltipTrigger asChild>{triggerButton}</TooltipTrigger> : triggerButton}
+      </Combobox.Target>
+
+      <Combobox.Dropdown data-ovia-select-dropdown className="nokey">
+        {heading ? <div data-ovia-select-heading className="px-2 pb-1 pt-1.5 text-micro leading-none text-ovia-ink-40">{heading}</div> : null}
+        {searchable ? (
+          <Combobox.Search
+            // Focus after the visible search input mounts, including nested-portal reparenting.
+            autoFocus
+            onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation() }}
+            value={search}
+            onChange={(event) => {
+              setSearch(event.currentTarget.value)
+              combobox.updateSelectedOptionIndex()
+            }}
+            aria-label={searchPlaceholder || t('common.searchOptions')}
+            placeholder={searchPlaceholder || t('common.searchOptions')}
+            classNames={{ input: 'text-caption bg-ovia-paper text-ovia-ink border-ovia-line' }}
+          />
+        ) : null}
+        {/* nowheel/nodrag：React Flow 的默认 no-wheel/no-drag class 名（v12 未改名就是它俩）。
+            通用组件不知道自己会不会被挂进画布节点内部（如生成画布的行内参数面板把
+            portalTarget 指回节点自身 DOM，而不是 document.body）——挂了就必须挡住滚轮被画布
+            当缩放吃掉；没挂进画布时这两个 class 谁也不认，纯粹无操作。 */}
+        {/* 带图 + 说明的行（模型菜单）每行 46px：240 只放得下 5 行，翻一屏才见「隐藏模型」——放到 8 行高；尾行钉在滚动区外、永远看得见。 */}
+        <Combobox.Options ref={optionsRef} data-ovia-select-whole={showWhole ? '' : undefined} className={cn('nowheel nodrag overflow-auto', showWhole ? undefined : hasRichRows ? 'max-h-[380px]' : 'max-h-[240px]')}>
+          {visibleOptions.length === 0 ? <Combobox.Empty>{t('common.noMatchingOptions')}</Combobox.Empty> : null}
+          {renderedOptionElements}
+          {!more && !query && options.some((option) => option.more && option.value !== value) ? (
+            <button type="button" onClick={() => { setMore(true); combobox.resetSelectedOption() }} className="w-full px-2 py-1.5 text-left text-caption text-ovia-ink-60">{t('onboardingProviders.modelControls.more')}</button>
+          ) : null}
+        </Combobox.Options>
+        {footerAction ? (
+          <button
+            type="button"
+            onClick={() => { combobox.closeDropdown(); footerAction.onSelect() }}
+            className="mt-0.5 flex w-full items-center gap-1.5 border-t border-ovia-line px-2 py-1.5 text-left text-caption text-ovia-ink-60 hover:bg-ovia-ink-05 hover:text-ovia-ink"
+          >
+            {footerAction.icon}
+            {footerAction.label}
+          </button>
+        ) : null}
+      </Combobox.Dropdown>
+    </Combobox>
+  )
+  // 收成图标时外面包设计系统的提示（自带 Provider：底栏外面不一定有全局那层，缺了 Radix 直接抛错）。不收时就是 combo 本身。
+  // 提示内容放在 Combobox 外面：Combobox 的孩子不多一格，不收时连自动生成的 id 都和以前一样。
+  return iconOnly ? (
+    <TooltipProvider delayDuration={120}>
+      <Tooltip delayDuration={120}>
+        {combo}
+        <TooltipContent side="top">{selected?.label ?? ''}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  ) : combo
+}

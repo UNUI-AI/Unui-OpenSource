@@ -1,0 +1,17 @@
+.card {
+  position: relative;
+  isolation: isolate;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: radial-gradient(170px circle at var(--spot-x, 50%) var(--spot-y, 50%), color-mix(in srgb, var(--ovia-accent) 11%, transparent), transparent);
+    opacity: 0;
+    transition: opacity var(--ovia-duration-fast) var(--ovia-ease-out);
+  }
+  .card:hover::after { opacity: 1; }
+}

@@ -1,0 +1,108 @@
+.dock {
+  flex: none;
+  padding: 8px 16px 86px;
+  container-type: inline-size;
+}
+.content,
+.composer {
+  width: 100%;
+  max-width: 794px;
+  margin: auto;
+}
+.composer .prompt {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+}
+.prompt::placeholder { color: var(--dsw-alias-label-caption, var(--ovia-ink-40)); }
+.composer .choice { max-width: min(220px, 48cqw); border-color: transparent; background: transparent; }
+.composer .choice:hover { background: var(--ovia-ink-05); }
+.composer .add { padding: 0; border: 0; justify-content: center; }
+.add > svg:last-child { display: none; }
+
+.pageScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-inline: 16px;
+}
+.galleryViewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior-y: contain;
+  container-type: inline-size;
+}
+.galleryGrid { position: relative; }
+.galleryCard { position: absolute; }
+.galleryImage { display: block; width: 100%; height: 100%; object-fit: contain; }
+.caption {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 24px 12px 9px;
+  color: white;
+  background: linear-gradient(to top, rgb(0 0 0 / 64%), rgb(0 0 0 / 26%) 52%, transparent);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.cardName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.hint { display: none; flex: none; font-size: 11px; }
+.galleryCard:is(:hover, :focus-visible) .hint { display: inline; }
+.tabs button[aria-checked="true"] { background: var(--ovia-ink); color: var(--ovia-paper); }
+
+.historyGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 12px; }
+.content { container-type: inline-size; }
+@container (max-width: 640px) { .historyGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 420px) { .historyGrid { grid-template-columns: 1fr; } }
+.historyTile {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  width: 100%;
+  overflow: hidden;
+  break-inside: avoid;
+  border-radius: 12px;
+  background: var(--ovia-ink-05);
+}
+.historyTile > div:first-child, .historyTile :global(.group), .historyTile :global(.group) > button { height: 100%; }
+.historyImage { width: 100%; height: 100%; object-fit: contain; }
+.historyTile .caption { width: 100%; border: 0; }
+.waitingImage { position: absolute; inset: 0; }
+.waitingMark {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ovia-ink);
+}
+
+/* Keep the tile mask fixed while a circular crest travels across the squares. */
+.waitingImage [data-process-static-grid] {
+  overflow: hidden;
+}
+.waitingImage [data-process-static-grid]::after {
+  content: '';
+  position: absolute;
+  inset: -100%;
+  background: repeating-radial-gradient(circle at center,
+    transparent 0 36px, var(--ovia-ink-20) 61px, transparent 88px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .waitingImage [data-process-static-grid]::after { animation: waiting-tile-wave 3s linear infinite; }
+}
+@keyframes waiting-tile-wave {
+  0% { transform: scale(.78); opacity: 0; }
+  25%, 65% { opacity: 1; }
+  100% { transform: scale(1.18); opacity: 0; }
+}

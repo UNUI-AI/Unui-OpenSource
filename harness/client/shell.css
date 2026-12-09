@@ -1,0 +1,164 @@
+#ovia-coding-panels,
+[data-settings-outlet],
+#ovia-coding-navigation,
+#ovia-coding-sidepanel {
+  font-family: inherit;
+  color: var(--ovia-ink);
+  --dsw-specific-sidebar-fill: var(--ovia-bg);
+  --dsw-alias-bg-base: var(--ovia-paper);
+  --dsw-alias-label-primary: var(--ovia-ink);
+  --dsw-alias-label-secondary: var(--ovia-ink-60);
+  --dsw-alias-border-l3: var(--ovia-line-soft);
+  --dsw-font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  --dsw-alias-state-business-primary: var(--ovia-accent);
+  --dsw-alias-state-business-secondary: var(--ovia-ink-30);
+  --dsw-alias-state-business-tertiary: var(--ovia-accent-soft);
+  --dsw-alias-label-primary-bluish: var(--ovia-ink);
+  --dsw-alias-interactive-bg-hover: var(--ovia-ink-05);
+  --dsw-alias-interactive-bg-active: var(--ovia-ink-10);
+  --dsw-alias-brand-primary: var(--ovia-accent);
+  --dsw-alias-button-info-fill: var(--ovia-accent);
+  --dsw-alias-button-info-hover: var(--ovia-ink-80);
+  --dsw-alias-label-on-color: var(--ovia-paper);
+  --dsw-alias-interactive-bg-primary-default: var(--ovia-accent);
+}
+#ovia-coding-sidepanel button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--tc-radius-pill);
+  corner-shape: round;
+  background: transparent;
+  color: var(--ovia-ink-60);
+  cursor: pointer;
+}
+#ovia-coding-sidepanel button:hover { background: var(--ovia-ink-05); color: var(--ovia-ink); }
+#ovia-coding-sidepanel svg { width: 18px; height: 18px; }
+#ovia-coding-sidepanel [data-ovia-collapse-rightbar] svg { transform: scaleX(-1); }
+body:has(#ovia-coding-sidepanel [data-ovia-collapse-rightbar]) #ovia-coding-panels [data-sidebar-right-toggle] { display: none; }
+
+#ovia-coding-navigation button {
+  font-family: inherit;
+}
+
+.ovia-plugin-brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ovia-plugin-brand:empty {
+  display: none;
+}
+
+[data-settings-outlet] {
+  --dsw-alias-label-tertiary: var(--ovia-ink-60);
+  --dsw-alias-border-l2: var(--ovia-line-soft);
+  --dsw-alias-bg-module-platform: var(--ovia-ink-05);
+  font-family: inherit;
+}
+/* Match Ovia's compact settings rows while keeping the registered controls and their keyboard behavior. */
+:is([data-settings-outlet="conversation"], [data-settings-outlet="permissions"], [data-settings-outlet="shortcuts"])
+  [data-slot="settings.general.item"] > div:has(> div + *) { padding-block: 10px; }
+:is([data-settings-outlet="conversation"], [data-settings-outlet="permissions"])
+  button[aria-haspopup="menu"]:not([aria-label]) {
+  height: 28px;
+  padding-inline: 10px;
+  border: 1px solid var(--ovia-line);
+  border-radius: var(--ovia-radius-sm, 6px);
+  background: var(--ovia-paper);
+  color: var(--ovia-ink);
+  font-size: 13px;
+}
+[data-settings-outlet] [data-preference-row] > [data-slot] > :last-child {
+  border-bottom: 0;
+}
+[data-settings-outlet] [data-preference-row] + [data-preference-row],
+.ovia-extension-settings + .ovia-extension-settings { border-top: 1px solid var(--ovia-line-soft); }
+.ovia-extension-settings > summary { padding: 12px 0; cursor: pointer; font-weight: 500; }
+/* These two built-in forms carry a standalone page title. Ovia supplies their group headings. */
+:is([data-settings-outlet="presets"], [data-settings-outlet="builtins"]) [data-slot="settings.section"] > :first-child > h2:first-child { display: none; }
+:is([data-settings-outlet="presets"], [data-settings-outlet="builtins"]) { padding-block: 12px; }
+body:has(#ovia-coding-settings) > [role="presentation"]:has(> [role="dialog"][aria-modal="true"]) { z-index: var(--ovia-z-dialog); }
+body:has(#ovia-coding-settings) > [data-menu-material],
+body:has(#ovia-coding-settings) > [data-menu-backing] { z-index: var(--ovia-z-popover); }
+
+/* The desktop library owns the page heading and toolbar. The plugin runtime
+   owns the cards, configuration forms, and their navigation history. */
+#ovia-plugin-actions [data-plugin-toolbar] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--font-sans, inherit);
+}
+#ovia-plugin-actions [data-plugin-toolbar][hidden] { display: none; }
+#ovia-coding-panels [data-plugin-panel] {
+  --plugin-page-inset: 0px;
+  --plugin-page-top-inset: 0px;
+  --card-icon-size: 38px;
+  --card-head-gap: 10px;
+  --card-head-inset: 12px;
+  container-type: inline-size;
+}
+#ovia-coding-panels [data-plugin-body] {
+  align-items: stretch;
+  gap: 16px;
+  padding: 0 2px 24px;
+}
+#ovia-coding-panels [data-plugin-body] > * { max-width: none; }
+.ovia-plugin-browser {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  align-items: start;
+  gap: 28px;
+}
+.ovia-plugin-categories, .ovia-plugin-sections {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+.ovia-plugin-categories { gap: 2px; }
+.ovia-plugin-categories button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ovia-ink-80);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.ovia-plugin-categories button:hover,
+.ovia-plugin-categories button[aria-pressed="true"] { background: var(--ovia-ink-05); }
+.ovia-plugin-categories button[aria-pressed="true"] { color: var(--ovia-ink); font-weight: 600; }
+.ovia-plugin-categories button:focus-visible { outline: 2px solid var(--ovia-ink); outline-offset: -2px; }
+.ovia-plugin-categories button span { color: var(--ovia-ink-60); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.ovia-plugin-sections { gap: 22px; }
+.ovia-plugin-sections [data-plugin-empty] { padding: 48px 12px; text-align: center; color: var(--ovia-ink); }
+#ovia-coding-panels [data-plugin-group] > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 245px), 1fr));
+  align-items: stretch;
+  gap: 10px;
+  padding: 0;
+}
+#ovia-coding-panels [data-plugin-group] > ul > li {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--ovia-line-soft);
+  border-radius: 8px;
+  background: var(--ovia-paper);
+}
+#ovia-coding-panels [data-plugin-group] > ul > li:hover,
+#ovia-coding-panels [data-plugin-group] > ul > li:focus-within { background: var(--ovia-ink-05); }
+@container (max-width: 640px) {
+  .ovia-plugin-browser { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .ovia-plugin-categories { flex-direction: row; flex-wrap: wrap; }
+}

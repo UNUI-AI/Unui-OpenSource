@@ -1,0 +1,51 @@
+--- a/dsh-client-ui-chat/src/client/chat/ChatView.tsx
++++ b/dsh-client-ui-chat/src/client/chat/ChatView.tsx
+@@ -101,13 +101,14 @@
+   const cwd = useSessions(s => s.byId[sessionId]?.cwd)
+   const fileImages = useMemo(() => ({
+     fileDrag,
++    desktopImagePath: resolveFilePath,
+     resolve: (path: string) => fileMediaUrl(document.baseURI, resolveWorkspacePath(cwd, path)),
+     resourceAddress: (path: string) => sessionFileAddress(sessionId, resolveWorkspacePath(cwd, path)),
+     labels: {
+       open: t('image.open'), loading: t('image.loading'), failed: t('image.failed'),
+       dialog: t('image.dialog'), close: t('image.close'),
+     },
+-  }), [cwd, t, fileDrag, sessionId])
++  }), [cwd, t, fileDrag, sessionId, resolveFilePath])
+   const codeLabels = useMemo(() => markdownLabels(t).code, [t])
+   // Every fence in the flow dispatches by language; the content is the plain
+   // code block, so a language without a layer renders as code without diff rows.
+--- a/dsh-client-ui-primitives/lib/index.js
++++ b/dsh-client-ui-primitives/lib/index.js
+@@ -1,3 +1,4 @@
++import { WorkspaceImage } from "ovia:workspace-image";
+ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+ import clsx from "clsx";
+ import css from "./UserMessageBubble.module.css";
+@@ -11321,6 +11322,12 @@
+ 			className: markdownCss.linkIcon
+ 		}), children]
+ 	});
++	if (preview?.desktopImagePath) {
++		const path = preview.desktopImagePath(file.path);
++		return jsx(WorkspaceImage, { path, fallback: anchor, children: src =>
++			jsx(LoadedMarkdownImage, { src, alt: file.path, destination: file.path, preview })
++		}, path);
++	}
+ 	if (src === void 0 || preview === void 0) return anchor;
+ 	return jsx(HoverCard, {
+ 		inline: true,
+@@ -11362,6 +11369,12 @@
+ 	const { fileImages } = useMarkdownDelegate();
+ 	const [load] = useState(nextImageLoad);
+ 	const file = streaming ? void 0 : parseFileLink(destination);
++	if (file && fileImages?.desktopImagePath && classifyLinkPath(file.path) === "image") {
++		const path = fileImages.desktopImagePath(file.path);
++		return jsx(WorkspaceImage, { path, fallback: alt, children: src =>
++			jsx(LoadedMarkdownImage, { src, alt, destination, preview: inLink ? void 0 : fileImages })
++		}, path);
++	}
+ 	const resolved = file === void 0 ? void 0 : fileImages?.resolve(file.path);
+ 	const src = resolved === void 0 ? imageSource(destination, pathImages, load) : freshImageUrl(resolved, load);
+ 	if (src === void 0) return jsx("span", {

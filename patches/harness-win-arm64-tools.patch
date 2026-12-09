@@ -1,0 +1,12 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -163,7 +163,8 @@
+ }
+ async function compatibleManifest(source) {
+ 	const manifest = await readPrimaryRuntime(source);
+-	if (manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error("primary runtime: incompatible platform or architecture");
++	const emulatedTools = process.platform === "win32" && process.arch === "arm64" && manifest.arch === "x64";
++	if (manifest.platform !== process.platform || (manifest.arch !== process.arch && !emulatedTools)) throw new Error("primary runtime: incompatible platform or architecture");
+ 	return manifest;
+ }
+ /**

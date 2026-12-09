@@ -1,0 +1,8 @@
+@import 'tailwindcss/base';
+@import 'tailwindcss/components';
+@import 'tailwindcss/utilities';
+
+/* Keep this outside Tailwind's variant generation so pills have no synthetic grid or flex child. */
+:is(button, [role="group"], [role="radiogroup"], [role="tablist"]):is(.rounded-full, .rounded-pill) {
+  corner-shape: round;
+}

@@ -1,0 +1,38 @@
+.node-video-seek {
+  appearance: none;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  color: var(--ovia-media-ink);
+  cursor: pointer;
+}
+
+.node-video-seek::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(to right, currentColor var(--played), rgb(255 255 255 / 32%) var(--played));
+}
+
+.node-video-seek::-webkit-slider-thumb {
+  appearance: none;
+  width: 9px;
+  height: 9px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.node-video-seek:is(:hover, :focus-visible, :active)::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+
+.node-video-seek:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+  border-radius: 999px;
+}
+
+.node-video-seek:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

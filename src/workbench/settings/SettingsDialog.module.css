@@ -1,0 +1,35 @@
+.dialog {
+  --ovia-success-ink: #1a7548;
+  --ovia-warning-ink: #8a560b;
+  --ovia-danger-ink: #b83227;
+  --settings-control-height: 36px;
+  color: var(--ovia-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+:global([data-mantine-color-scheme="dark"]) .dialog {
+  --ovia-success-ink: #68cc96;
+  --ovia-warning-ink: #efb960;
+  --ovia-danger-ink: #ff9287;
+}
+
+.dialog :is(button:not([role="switch"], :global(.rounded-full), :global(.mantine-Button-root), :global(.mantine-ActionIcon-root), :global(.mantine-CloseButton-root)), select, input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"])) {
+  min-height: var(--settings-control-height);
+}
+.dialog :is(button[aria-haspopup="listbox"], select, input:not([type="checkbox"], [type="radio"], [type="range"])) {
+  border-radius: var(--ovia-radius-sm);
+}
+.dialog :global(.mantine-Button-root[data-variant="filled"]:not(:disabled, [data-disabled])) {
+  background: var(--ovia-ink);
+  color: var(--ovia-paper);
+}
+.dialog :global(.mantine-Button-root:is([data-variant="default"], [data-variant="light"]):not(:disabled, [data-disabled])) {
+  background: var(--ovia-ink-05);
+  color: var(--ovia-ink);
+  border-color: transparent;
+}
+.dialog :global(.mantine-Button-root[data-variant="filled"]:enabled:hover) { background: var(--ovia-ink-80); }
+.dialog :global(.mantine-Button-root:is([data-variant="default"], [data-variant="light"]):enabled:hover) { background: var(--ovia-ink-10); }
+@media (max-width: 650px), (pointer: coarse) {
+  .dialog { --settings-control-height: 44px; }
+}

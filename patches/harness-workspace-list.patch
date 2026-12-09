@@ -1,0 +1,353 @@
+--- a/tree.ts
++++ b/tree.ts
+@@ -354,7 +354,7 @@
+     .filter((s): s is SessionSummary =>
+       s !== undefined && !accounted.has(s.id) && sessionVisible(s, current, archived, archivedFilter))
+   if (stray.length > 0) {
+-    groups.push(buildGroup(
++    groups.unshift(buildGroup(
+       UNGROUPED_KEY,
+       undefined,
+       undefined,
+@@ -441,7 +441,7 @@
+     : owningGroupKey(workspaces, current)
+   const groups: GroupNode[] = []
+   for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+-    const expanded = expandedGroups.has(g.key)
++    const expanded = g.workspaceId === undefined || expandedGroups.has(g.key)
+     groups.push({
+       key: g.key,
+       workspaceId: g.workspaceId,
+@@ -553,7 +553,7 @@
+     }
+   }
+   const labelOf = (summary: SessionSummary): string =>
+-    workspaceBySession.get(summary.id) ?? workspaceLabel(summary.cwd)
++    workspaceBySession.get(summary.id) ?? ''
+   const contentBySession = new Map<SessionId, SessionSearchResultItem>()
+   for (const item of content.items) {
+     if (!contentBySession.has(item.sessionId)) contentBySession.set(item.sessionId, item)
+--- a/rows/WorkspaceBrowser.tsx
++++ b/rows/WorkspaceBrowser.tsx
+@@ -477,7 +477,7 @@
+     const collapsed = watermarkRows(group.sessions, baselines.get(group.key) ?? SESSION_WATERMARK_BASE)
+     const visible = watermarkRows(group.sessions, watermark)
+     const sessionsExpanded = visible.hiddenCount === 0
+-    rowKeys.push(`workspace:${group.key}`)
++    if (workspaceId !== undefined) rowKeys.push(`workspace:${group.key}`)
+     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
+     const sessions = visible.rows
+     for (const node of sessions) rowKeys.push(`session:${node.id}`)
+@@ -519,7 +519,7 @@
+         key={group.key}
+         style={{ '--dsh-workspace-indent': `${depth * 12}px` } as CSSProperties}
+         className={clsx(
+-          css.groupSection,
++          workspaceId === undefined ? css.flatList : css.groupSection,
+           workspaceMarker === 'before' && css.workspaceDropBefore,
+           workspaceMarker === 'after' && css.workspaceDropAfter,
+         )}
+@@ -551,7 +551,7 @@
+             }
+           }}
+       >
+-        <ProjectRowItem
++        {workspaceId !== undefined && <ProjectRowItem
+           newShortcut={shortcuts.find(row => row.id === 'session.new')}
+           group={group}
+           renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu} useContextMenuTarget={useContextMenuTarget}
+@@ -568,7 +568,7 @@
+             startSession(workspaceId)
+           }}
+           drag={workspaceDragProps}
+-        />
++        />}
+         {childRows.length > 0 && (
+           <div role="group">
+             {childRows}
+@@ -653,7 +653,7 @@
+     )
+   }
+ 
+-  const groupRows = rootGroups.map(group => renderGroup(group, 0))
++  const groupRows = rootGroups.filter(group => group.workspaceId !== undefined).map(group => renderGroup(group, 0))
+   return (
+     <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
+       {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
+@@ -665,9 +665,6 @@
+         ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
+         resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
+       >
+-        {groups.length === 0 && (
+-          <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
+-        )}
+         {groupRows}
+       </AnimatedRows>
+     </HoverCardGroup>
+@@ -1220,7 +1217,7 @@
+       <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)} data-sidebar-workspace-header="">
+         {wide && (
+           <span className={clsx(css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden)}>
+-            {groupBy === 'flat' ? t('section.sessions') : t('section.workspaces')}
++            {groupBy === 'flat' ? t('section.recent') : t('section.projects')}
+           </span>
+         )}
+         {wide && (
+@@ -1370,31 +1367,9 @@
+               t={t}
+             />
+           )
+-          : groupBy === 'flat'
+-            ? (
+-              <FlatList
+-                useSessionAccess={useSessionAccess}
+-                usePanelInfo={usePanelInfo}
+-                list={list}
+-                sessionIds={orderedFlatSessionIds}
+-                rowState={rowState}
+-                onLeaveArchivedOnly={leaveArchivedOnly}
+-                workspaceReady={workspaceReady}
+-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+-                useSessionStatus={useSessionStatus}
+-                open={guardedOpen}
+-                onSessionRenameRequest={requestSessionRename}
+-                renderSlot={renderSlot}
+-                renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+-                useContextMenuTarget={useContextMenuTarget}
+-                setSessionOrder={saveSessionOrder}
+-                revealSessionId={revealSessionId}
+-                onSessionRevealed={acknowledgeSessionReveal}
+-                home={home}
+-                t={t}
+-              />
+-            )
+-            : (
++          : (
++            <>
++              {groupBy !== 'flat' && <>
+               <SessionTree
+                 useSessionAccess={useSessionAccess}
+                 useWorkspaceAccess={useWorkspaceAccess}
+@@ -1419,12 +1394,38 @@
+                 startSession={startSession}
+                 open={guardedOpen}
+                 insertWorkspaceBefore={insertWorkspaceBefore}
++                revealSessionId={undefined}
++                onSessionRevealed={acknowledgeSessionReveal}
++                home={home}
++                t={t}
++              />
++                <h3 className={css.recentHeading}>{t('section.recent')}</h3>
++              </>}
++              <div data-recent-sessions="">
++              <FlatList
++                useSessionAccess={useSessionAccess}
++                usePanelInfo={usePanelInfo}
++                list={list}
++                sessionIds={orderedFlatSessionIds}
++                rowState={rowState}
++                onLeaveArchivedOnly={leaveArchivedOnly}
++                workspaceReady={workspaceReady}
++                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
++                useSessionStatus={useSessionStatus}
++                open={guardedOpen}
++                onSessionRenameRequest={requestSessionRename}
++                renderSlot={renderSlot}
++                renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
++                useContextMenuTarget={useContextMenuTarget}
++                setSessionOrder={saveSessionOrder}
+                 revealSessionId={revealSessionId}
+                 onSessionRevealed={acknowledgeSessionReveal}
+                 home={home}
+                 t={t}
+               />
+-            ))}
++              </div>
++            </>
++          ))}
+       </div>
+ 
+       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
+--- a/rows/Rows.tsx
++++ b/rows/Rows.tsx
+@@ -557,7 +557,7 @@
+         )}
+       </span>
+       <span className={css.searchResultMeta}>
+-        <span className={css.searchResultWorkspace}>{result.workspace || t('group.ungrouped')}</span>
++        {result.workspace && <span className={css.searchResultWorkspace}>{result.workspace}</span>}
+         {result.snippet !== undefined && (
+           <span className={css.searchResultSnippet}>{result.snippet}</span>
+         )}
+--- a/locales.ts
++++ b/locales.ts
+@@ -17,6 +17,8 @@
+   'shortcut.directoryBusy': '正在选择或添加工作区',
+   'shortcut.noCompletedTurn': '当前会话没有已结束的轮次',
+   'shortcut.forkFailed': '无法分叉会话，请重试',
++  'section.projects': '项目',
++  'section.recent': '最近',
+   'section.workspaces': '工作区',
+   'section.sessions': '会话',
+   'viewOptions.label': '视图选项',
+@@ -56,7 +58,7 @@
+   'field.workspaceName': '工作区名称',
+   'field.sessionName': '会话名称',
+   'delete.workspace': '删除工作区',
+-  'delete.desc': '将把“{name}”从工作区列表中移除。文件夹与会话记录会保留，其会话将显示在“未分组”下。',
++  'delete.desc': '将把“{name}”从工作区列表中移除。文件夹与会话记录会保留。',
+   'delete.pending': '正在删除工作区…',
+   'menu.fork': '分叉会话',
+   'menu.archiveSession': '归档会话',
+@@ -143,6 +145,8 @@
+   'shortcut.directoryBusy': 'Selecting or adding a workspace',
+   'shortcut.noCompletedTurn': 'This session has no completed turn',
+   'shortcut.forkFailed': 'Could not fork the session. Try again.',
++  'section.projects': 'Projects',
++  'section.recent': 'Recent',
+   'section.workspaces': 'Workspaces',
+   'section.sessions': 'Sessions',
+   'viewOptions.label': 'View options',
+@@ -182,7 +186,7 @@
+   'field.workspaceName': 'Workspace name',
+   'field.sessionName': 'Session name',
+   'delete.workspace': 'Delete workspace',
+-  'delete.desc': 'This removes “{name}” from the workspace list. The folder and session logs will be kept. Its sessions will appear under Ungrouped.',
++  'delete.desc': 'This removes “{name}” from the workspace list. The folder and session logs will be kept.',
+   'delete.pending': 'Deleting workspace…',
+   'menu.fork': 'Fork session',
+   'menu.archiveSession': 'Archive session',
+@@ -266,6 +270,8 @@
+   'shortcut.directoryBusy': 'ワークスペースを選択または追加しています',
+   'shortcut.noCompletedTurn': 'このセッションには完了したターンがありません',
+   'shortcut.forkFailed': 'セッションをフォークできませんでした。もう一度お試しください。',
++  'section.projects': 'プロジェクト',
++  'section.recent': '最近',
+   'section.workspaces': 'ワークスペース',
+   'section.sessions': 'セッション',
+   'viewOptions.label': '表示オプション',
+@@ -305,7 +311,7 @@
+   'field.workspaceName': 'ワークスペース名',
+   'field.sessionName': 'セッション名',
+   'delete.workspace': 'ワークスペースを削除',
+-  'delete.desc': '「{name}」をワークスペース一覧から削除します。フォルダとセッションログは保持されます。このワークスペースのセッションは「未分類」に表示されます。',
++  'delete.desc': '「{name}」をワークスペース一覧から削除します。フォルダとセッションログは保持されます。',
+   'delete.pending': 'ワークスペースを削除中…',
+   'menu.fork': 'セッションをフォーク',
+   'menu.archiveSession': 'セッションをアーカイブ',
+@@ -389,6 +395,8 @@
+   'shortcut.directoryBusy': 'Seleccionar o agregar un espacio de trabajo',
+   'shortcut.noCompletedTurn': 'Esta sesión no tiene turno completo',
+   'shortcut.forkFailed': 'No se pudo bifurcar la sesión. Intentar otra vez.',
++  'section.projects': 'Proyectos',
++  'section.recent': 'Recientes',
+   'section.workspaces': 'Espacios de trabajo',
+   'section.sessions': 'Sesiones',
+   'viewOptions.label': 'Ver opciones',
+@@ -428,7 +436,7 @@
+   'field.workspaceName': 'Nombre del espacio de trabajo',
+   'field.sessionName': 'Nombre de la sesión',
+   'delete.workspace': 'Eliminar espacio de trabajo',
+-  'delete.desc': 'Esto elimina "{name}" de la lista de espacios de trabajo. Se conservarán los registros de carpetas y sesiones. Sus sesiones aparecerán en Desagrupadas.',
++  'delete.desc': 'Esto elimina "{name}" de la lista de espacios de trabajo. Se conservarán la carpeta y los registros de las sesiones.',
+   'delete.pending': 'Eliminando espacio de trabajo…',
+   'menu.fork': 'Crear una bifurcación de la sesión',
+   'menu.archiveSession': 'Sesión de archivo',
+@@ -512,6 +520,8 @@
+   'shortcut.directoryBusy': "Sélection ou ajout d'un espace de travail",
+   'shortcut.noCompletedTurn': "Cette session n'a pas de tour terminé",
+   'shortcut.forkFailed': 'Impossible de bifurquer la session. Essayer à nouveau.',
++  'section.projects': 'Projets',
++  'section.recent': 'Récents',
+   'section.workspaces': 'Espaces de travail',
+   'section.sessions': 'Séances',
+   'viewOptions.label': 'Afficher les options',
+@@ -551,7 +561,7 @@
+   'field.workspaceName': "Nom de l'espace de travail",
+   'field.sessionName': 'Nom de la séance',
+   'delete.workspace': "Supprimer l'espace de travail",
+-  'delete.desc': 'Cela supprime « {name} » de la liste des espaces de travail. Les journaux de dossiers et de sessions seront conservés. Ses sessions apparaîtront sous Non groupées.',
++  'delete.desc': 'Cela supprime « {name} » de la liste des espaces de travail. Le dossier et les journaux de session seront conservés.',
+   'delete.pending': "Suppression de l'espace de travail…",
+   'menu.fork': 'Créer une branche de la session',
+   'menu.archiveSession': "Séance d'archivage",
+@@ -635,6 +645,8 @@
+   'shortcut.directoryBusy': 'Auswählen oder Hinzufügen eines Arbeitsbereichs',
+   'shortcut.noCompletedTurn': 'Diese Sitzung hat keine abgeschlossene Runde',
+   'shortcut.forkFailed': 'Die Sitzung konnte nicht aufgeteilt werden. Versuchen Sie es erneut.',
++  'section.projects': 'Projekte',
++  'section.recent': 'Zuletzt',
+   'section.workspaces': 'Arbeitsbereiche',
+   'section.sessions': 'Sitzungen',
+   'viewOptions.label': 'Optionen anzeigen',
+@@ -674,7 +686,7 @@
+   'field.workspaceName': 'Name des Arbeitsbereichs',
+   'field.sessionName': 'Sitzungsname',
+   'delete.workspace': 'Arbeitsbereich löschen',
+-  'delete.desc': 'Dadurch wird „{name}“ aus der Arbeitsbereichsliste entfernt. Die Ordner- und Sitzungsprotokolle werden aufbewahrt. Seine Sitzungen werden unter „Nicht gruppiert“ angezeigt.',
++  'delete.desc': 'Dadurch wird „{name}“ aus der Arbeitsbereichsliste entfernt. Der Ordner und die Sitzungsprotokolle bleiben erhalten.',
+   'delete.pending': 'Arbeitsbereich wird gelöscht…',
+   'menu.fork': 'Sitzung abzweigen',
+   'menu.archiveSession': 'Archivsitzung',
+@@ -758,6 +770,8 @@
+   'shortcut.directoryBusy': 'Выбор или добавление рабочего пространства',
+   'shortcut.noCompletedTurn': 'В этой сессии нет завершенных ходов',
+   'shortcut.forkFailed': 'Не удалось разветвить сеанс. Попробуйте еще раз.',
++  'section.projects': 'Проекты',
++  'section.recent': 'Недавние',
+   'section.workspaces': 'Рабочие пространства',
+   'section.sessions': 'Сессии',
+   'viewOptions.label': 'Посмотреть варианты',
+@@ -797,7 +811,7 @@
+   'field.workspaceName': 'Имя рабочей области',
+   'field.sessionName': 'Имя сеанса',
+   'delete.workspace': 'Удалить рабочую область',
+-  'delete.desc': 'Это удалит «{name}» из списка рабочей области. Журналы папок и сеансов будут сохранены. Его сеансы появятся в разделе «Разгруппировано».',
++  'delete.desc': 'Это удалит «{name}» из списка рабочей области. Папка и журналы сеансов сохранятся.',
+   'delete.pending': 'Удаление рабочей области…',
+   'menu.fork': 'Создать ответвление сеанса',
+   'menu.archiveSession': 'Архив сеанса',
+@@ -881,6 +895,8 @@
+   'shortcut.directoryBusy': 'Selecionando ou adicionando um espaço de trabalho',
+   'shortcut.noCompletedTurn': 'Esta sessão não tem turno concluído',
+   'shortcut.forkFailed': 'Não foi possível bifurcar a sessão. Tente novamente.',
++  'section.projects': 'Projetos',
++  'section.recent': 'Recentes',
+   'section.workspaces': 'Espaços de trabalho',
+   'section.sessions': 'Sessões',
+   'viewOptions.label': 'Ver opções',
+@@ -920,7 +936,7 @@
+   'field.workspaceName': 'Nome do espaço de trabalho',
+   'field.sessionName': 'Nome da sessão',
+   'delete.workspace': 'Excluir espaço de trabalho',
+-  'delete.desc': 'Isso remove “{name}” da lista de espaços de trabalho. A pasta e os logs de sessão serão mantidos. Suas sessões aparecerão em Desagrupado.',
++  'delete.desc': 'Isso remove “{name}” da lista de espaços de trabalho. A pasta e os logs de sessão serão mantidos.',
+   'delete.pending': 'Excluindo espaço de trabalho…',
+   'menu.fork': 'Bifurcar sessão',
+   'menu.archiveSession': 'Sessão de arquivamento',
+--- a/rows/WorkspaceBrowser.module.css
++++ b/rows/WorkspaceBrowser.module.css
+@@ -647,3 +647,12 @@
+     transition: none;
+   }
+ }
++
++.recentHeading {
++  margin: 8px 0 6px;
++  padding-inline: var(--dsh-sidebar-row-padding);
++  color: var(--dsw-alias-label-tertiary);
++  font-size: inherit;
++  font-weight: 500;
++  line-height: 24px;
++}
+--- a/rows/Rows.module.css
++++ b/rows/Rows.module.css
+@@ -489,3 +489,8 @@
+     transition: none;
+   }
+ }
++
++:global([data-recent-sessions]) .sessionRow .timestamp,
++:global([data-recent-sessions]) .sessionRow .slot:empty {
++  display: none;
++}

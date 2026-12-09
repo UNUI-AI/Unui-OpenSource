@@ -1,0 +1,506 @@
+// 能力核 · MCP Apps 活生成 widget（GUI 宿主内嵌的 Ovia 活面板）。
+//
+// 协议依据（R5 实查 2026-08-02，来源 modelcontextprotocol/ext-apps `specification/2026-01-26/apps.mdx`
+// = MCP Apps 扩展 SEP-1865，扩展 id `io.modelcontextprotocol/ui`，Stable 2026-01-26）：
+//  - 工具经 `_meta.ui.resourceUri` 指向一个 `ui://` 资源（预声明，非塞进 tool result）。
+//  - 该资源经 `resources/read` 返回，mimeType 必须是 `text/html;profile=mcp-app`，text=自包含 HTML。
+//  - 宿主把 tool 的 `structuredContent` 经 `ui/notifications/tool-result` postMessage 注入 iframe。
+//  - iframe 作为 MCP 客户端，用 JSON-RPC over window.parent.postMessage 与宿主通信
+//    （ui/initialize → ui/notifications/initialized；ui/notifications/size-changed；ui/open-link…）。
+//
+// 本 widget = 「Ovia 活生成」：把 ProductionRun 状态在宿主对话里内嵌成 Ovia 风格活面板——
+// 标题 + 逐镜缩略图（带状态徽标）+「在 Ovia 中打开」。宿主不支持该扩展时 tool 仍回文本兜底。
+// 纯字符串（无 electron/DOM 依赖）→ 可裸 node 单测 serving，也可独立浏览器渲染截图验。
+import { projectGenerationRecovery, type GenerationRecoveryProjection } from './generationRecoveryProjection'
+
+/**
+ * widget `<img src>` 用的安全图 URL 校验器。
+ *
+ * 收的三类：① `ovia-local://`（Electron 内可解，外部宿主 onerror 优雅降级为占位）；② 签名短 TTL 预览链
+ *（`http://127.0.0.1/production-preview?preview=…`）；③ 一般良构 `https?://` 图链。
+ * 拒的：`javascript:` / `file:` / `blob:` / `data:` 等危险或会灌爆终端的 scheme、以及畸形串。
+ * ProductionRun 的服务投影通常只产出前两种形状。
+ */
+function safeWidgetImageUrl(candidate: unknown): string | undefined {
+  if (typeof candidate !== 'string') return undefined
+  const url = candidate.trim()
+  if (!url) return undefined
+  if (url.startsWith('ovia-local://')) return url
+  try {
+    const parsed = new URL(url)
+    // 签名预览位（127.0.0.1/production-preview?preview=）。
+    if (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' && parsed.pathname === '/production-preview' && parsed.searchParams.has('preview')) return url
+    // 一般良构图链（供应商 CDN 直链）；只放 http/https，挡掉 javascript:/file:/blob:/data: 等。
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return url
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** run 级深链严格形（`ovia://project/{id}/run/{id}[?artifact={id}]`）。 */
+const RUN_DEEP_LINK_RE = /^ovia:\/\/project\/[A-Za-z0-9._-]+\/run\/[A-Za-z0-9._-]+(?:\?artifact=[A-Za-z0-9._-]+)?$/
+
+/** widget 资源的 ui:// uri（预声明；tool 的 _meta.ui.resourceUri 指向它）。 */
+export const OVIA_LIVE_DRAFT_UI_URI = 'ui://ovia/live-draft.html'
+/** MCP Apps 规范锁定的 widget mimeType（唯一合法值，2026-01-26）。 */
+export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app'
+/** 客户端/宿主在 initialize 声明的 UI 扩展 id（据此判断宿主是否会渲染 widget）。 */
+export const MCP_UI_EXTENSION_ID = 'io.modelcontextprotocol/ui'
+
+/**
+ * widget 要渲染的数据形状（tool 经 structuredContent.oviaRun 下发；widget 读它渲染）。
+ */
+export type OviaDraftShot = {
+  index?: number
+  title?: string
+  /** queued=排队｜running=生成中｜success=已出｜error=失败。 */
+  status?: 'queued' | 'running' | 'success' | 'error'
+  kind?: 'image' | 'video'
+  /** 缩略图 URL（可能被宿主 CSP 拦；widget onerror 优雅降级为占位）。 */
+  thumbnailUrl?: string
+}
+/**
+ * B6 · 等待中的门（widget gate 卡）。direction=方向门（候选单选，卡内可批）｜sample=样片门（上方缩略图
+ * 即样片，卡内可批）｜contract/export=钱与导出（卡内只读——金额确认走弹窗/对话双路，不给一键批钱）。
+ */
+type OviaDraftGate = {
+  gateId: string
+  kind: 'direction' | 'sample' | 'contract' | 'export' | 'stage'
+  title?: string
+  summary?: string
+  candidates?: Array<{ key: string; title: string; oneLiner?: string }>
+}
+export type OviaDraftState = {
+  kind?: 'generation' | 'reference' | 'plan' | 'production'
+  title?: string
+  status?: 'running' | 'succeeded' | 'failed' | 'available' | 'unknown'
+  message?: string
+  shots?: OviaDraftShot[]
+  projectId?: string
+  projectName?: string
+  /** 深链：宿主支持 ui/open-link 时「在 Ovia 中打开」跳这里。 */
+  deepLink?: string
+  runId?: string
+  /** 第一个 waiting 门；卡内渲染确认区（样张桌面形态贰/肆幕）。 */
+  gate?: OviaDraftGate
+  /** Shared degraded-provider recovery projection; the widget only explains it, never retries. */
+  recovery?: GenerationRecoveryProjection
+}
+
+/** Convert a safe MCP production projection into the compact widget state. */
+export function buildOviaRunFromProjection(args: {
+  projectId?: string
+  runId?: string
+  result: unknown
+}): OviaDraftState {
+  const value = (args.result && typeof args.result === 'object' && !Array.isArray(args.result))
+    ? args.result as Record<string, unknown>
+    : {}
+  const rawStatus = String(value.status || '')
+  const isArtifactProjection = typeof value.artifactId === 'string'
+  const status: OviaDraftState['status'] = rawStatus === 'completed' || rawStatus === 'succeeded'
+    ? 'succeeded'
+    : rawStatus === 'cancelled' || rawStatus === 'failed' || rawStatus === 'needs_attention'
+      ? 'failed'
+      : ['running', 'exporting', 'pausing'].includes(rawStatus) || (rawStatus === 'ready' && !isArtifactProjection)
+        ? 'running'
+        : ['candidate', 'ready', 'adopted'].includes(rawStatus)
+          ? 'available'
+          : rawStatus.startsWith('awaiting_') || rawStatus === 'draft' || rawStatus === 'paused'
+            ? 'available'
+            : 'unknown'
+  const projectId = typeof value.projectId === 'string' ? value.projectId : args.projectId
+  const runId = typeof value.runId === 'string' ? value.runId : args.runId
+  const playbook = value.playbook && typeof value.playbook === 'object' ? value.playbook as Record<string, unknown> : {}
+  const artifacts = Array.isArray(value.artifacts) ? value.artifacts as Array<Record<string, unknown>> : []
+  const jobs = Array.isArray(value.jobs) ? value.jobs as Array<Record<string, unknown>> : []
+  const unknownJob = jobs.find((job) => job.status === 'submission_unknown')
+  const cancelRequestedJob = jobs.find((job) => job.status === 'cancel_requested')
+  const recoveryProfile = value.providerCapabilityProfile === 'full_recovery' || value.providerCapabilityProfile === 'observe_only'
+    ? value.providerCapabilityProfile
+    : 'submit_only'
+  const recovery = unknownJob
+    ? projectGenerationRecovery({ state: 'submission_unknown', profile: recoveryProfile })
+    : cancelRequestedJob
+      ? projectGenerationRecovery({ state: 'cancel_requested', profile: recoveryProfile })
+      : undefined
+  // run 路预览 URL 走共用校验器（0b）：artifact 预览在服务侧只出①ovia-local②签名 127.0.0.1 两形，行为与旧
+  // 内联版一致（一般 https 不会出现在这条路），但改用同一把尺子后生成路也能复用、两路不再各写一份。
+  const safePreviewUrl = safeWidgetImageUrl
+  const previewArtifacts = artifacts
+    .filter((artifact) => {
+      const preview = artifact.preview && typeof artifact.preview === 'object' ? artifact.preview as Record<string, unknown> : {}
+      return Boolean(safePreviewUrl(preview.url))
+    })
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, 1)
+  const shots = previewArtifacts.map((artifact, index) => {
+    const preview = artifact.preview && typeof artifact.preview === 'object' ? artifact.preview as Record<string, unknown> : {}
+    const previewUrl = safePreviewUrl(preview.url)
+    return {
+      index: index + 1,
+      title: typeof artifact.kind === 'string' ? artifact.kind : `产物 ${index + 1}`,
+      status: artifact.status === 'ready' || artifact.status === 'adopted' ? 'success' as const : 'queued' as const,
+      kind: artifact.kind === 'video' ? 'video' as const : 'image' as const,
+      ...(previewUrl ? { thumbnailUrl: previewUrl } : {}),
+    }
+  })
+  const ownPreview = value.preview && typeof value.preview === 'object' ? value.preview as Record<string, unknown> : undefined
+  if (shots.length === 0 && ownPreview?.url && typeof value.kind === 'string') {
+    const previewUrl = safePreviewUrl(ownPreview.url)
+    if (previewUrl) shots.push({ index: 1, title: String(value.kind), status: value.status === 'ready' || value.status === 'adopted' ? 'success' as const : 'queued' as const, kind: value.kind === 'video' ? 'video' as const : 'image' as const, thumbnailUrl: previewUrl })
+  }
+  // B6：第一个 waiting 门 → widget gate 卡（候选文本已经过 service 投影的 sanitizer）。
+  const gatesRaw = Array.isArray(value.gates) ? value.gates as Array<Record<string, unknown>> : []
+  const waitingGate = gatesRaw.find((candidate) => candidate.status === 'waiting')
+  let gate: OviaDraftGate | undefined
+  if (waitingGate) {
+    const gateId = String(waitingGate.gateId || '')
+    const rawCandidates = Array.isArray(waitingGate.directionCandidates)
+      ? (waitingGate.directionCandidates as Array<Record<string, unknown>>)
+          .filter((candidate) => typeof candidate.key === 'string' && typeof candidate.title === 'string')
+          .map((candidate) => ({
+            key: String(candidate.key),
+            title: String(candidate.title),
+            ...(typeof candidate.oneLiner === 'string' ? { oneLiner: candidate.oneLiner } : {}),
+          }))
+      : []
+    const gateKind: OviaDraftGate['kind'] = rawCandidates.length
+      ? 'direction'
+      : gateId.startsWith('gate-sample-')
+        ? 'sample'
+        : waitingGate.scope === 'budget_envelope'
+          ? 'contract'
+          : waitingGate.scope === 'export' ? 'export' : 'stage'
+    gate = {
+      gateId,
+      kind: gateKind,
+      ...(typeof waitingGate.title === 'string' && waitingGate.title ? { title: waitingGate.title } : {}),
+      ...(typeof waitingGate.summary === 'string' && waitingGate.summary ? { summary: waitingGate.summary } : {}),
+      ...(rawCandidates.length ? { candidates: rawCandidates } : {}),
+    }
+  }
+  const latestEvent = Array.isArray(value.events) ? (value.events as Array<Record<string, unknown>>).at(-1) : undefined
+  const candidateDeepLink = typeof value.openInOvia === 'string' ? value.openInOvia : ''
+  const deepLink = RUN_DEEP_LINK_RE.test(candidateDeepLink)
+    ? candidateDeepLink
+    : (projectId && runId ? `ovia://project/${encodeURIComponent(projectId)}/run/${encodeURIComponent(runId)}` : undefined)
+  const fallbackMessage = recovery?.message || (status === 'unknown'
+    ? '已查询 Unui，当前结果未提供运行状态。'
+    : status === 'available'
+      ? 'Unui 已准备好当前结果，未自动批准付费或导出。'
+      : undefined)
+  return {
+    kind: 'production',
+    title: `Unui · ${typeof playbook.name === 'string' ? playbook.name : '制作 Run'}`,
+    status,
+    ...(typeof latestEvent?.message === 'string' && latestEvent.message
+      ? { message: latestEvent.message }
+      : fallbackMessage ? { message: fallbackMessage } : {}),
+    shots,
+    ...(projectId ? { projectId } : {}),
+    ...(runId ? { runId } : {}),
+    ...(deepLink ? { deepLink } : {}),
+    ...(gate ? { gate } : {}),
+    ...(recovery ? { recovery } : {}),
+  }
+}
+
+/**
+ * 自包含 widget HTML（inline CSS/JS，CSP 下无外部依赖）。Ovia 调色板经 oklch + prefers-color-scheme
+ * 光/暗双模（与 tailwind.config 一致），亦响应宿主 ui/notifications/host-context-changed 的主题。
+ */
+export const OVIA_LIVE_DRAFT_WIDGET_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Unui 活生成</title>
+<style>
+  :root {
+    --paper: oklch(1 0 0);
+    --ink: oklch(0.22 0.01 80);
+    --ink-80: oklch(0.32 0.01 80);
+    --ink-60: oklch(0.50 0.01 80);
+    --ink-40: oklch(0.68 0.01 80);
+    --line: oklch(0.90 0.005 80);
+    --soft: oklch(0.97 0.003 80);
+    --accent: oklch(0.55 0.13 250);
+    /* ⚠️ 语义色 × paper 的混合一律 in srgb，别改回 in oklch：oklch 对色相走最短弧插值，而 --paper 显式钉了
+       色相（浅 h=0 / 暗 h=80）→ 混出来的是 paper 的色相不是语义色的。实测 accent(h250) 浅色落 h≈347(粉)、
+       暗色落 h≈124(橄榄绿)；ok(h150) 浅色落 h≈24(橙) —— 成功徽章变橙、失败徽章暗色落 h≈71(橄榄)。
+       完整原委见 tailwind.config.ts 的 --ovia-accent-soft（同一 bug 的主 App 侧）。 */
+    --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--paper));
+    --ok: oklch(0.60 0.13 150);
+    --err: oklch(0.58 0.18 25);
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: oklch(0.235 0.007 80);
+      --ink: oklch(0.93 0.006 85);
+      --ink-80: oklch(0.84 0.006 85);
+      --ink-60: oklch(0.70 0.006 85);
+      --ink-40: oklch(0.62 0.006 85);
+      --line: oklch(0.34 0.006 85);
+      --soft: oklch(0.30 0.006 85);
+      --accent: oklch(0.70 0.13 250);
+      --accent-soft: color-mix(in srgb, var(--accent) 26%, var(--paper));
+    }
+  }
+  html.ovia-dark {
+    --paper: oklch(0.235 0.007 80); --ink: oklch(0.93 0.006 85); --ink-80: oklch(0.84 0.006 85);
+    --ink-60: oklch(0.70 0.006 85); --ink-40: oklch(0.62 0.006 85); --line: oklch(0.34 0.006 85);
+    --soft: oklch(0.30 0.006 85); --accent: oklch(0.70 0.13 250);
+    --accent-soft: color-mix(in srgb, var(--accent) 26%, var(--paper));
+  }
+  html.ovia-light {
+    --paper: oklch(1 0 0); --ink: oklch(0.22 0.01 80); --ink-80: oklch(0.32 0.01 80);
+    --ink-60: oklch(0.50 0.01 80); --ink-40: oklch(0.68 0.01 80); --line: oklch(0.90 0.005 80);
+    --soft: oklch(0.97 0.003 80); --accent: oklch(0.55 0.13 250);
+    --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 12px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--paper); color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  .card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); overflow: hidden; }
+  .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .mark { width: 22px; height: 22px; border-radius: 6px; background: var(--ink); color: var(--paper); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex: none; }
+  .title { font-size: 13px; font-weight: 600; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { margin-left: auto; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--soft); color: var(--ink-60); flex: none; }
+  .badge.running { background: var(--accent-soft); color: var(--accent); }
+  .badge.succeeded { background: color-mix(in srgb, var(--ok) 16%, var(--paper)); color: var(--ok); }
+  .badge.failed { background: color-mix(in srgb, var(--err) 16%, var(--paper)); color: var(--err); }
+  .body { padding: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+  .shot { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--soft); }
+  .thumb { position: relative; aspect-ratio: 16 / 10; background: var(--soft); display: flex; align-items: center; justify-content: center; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .ph { font-size: 11px; color: var(--ink-40); padding: 6px; text-align: center; }
+  .dot { position: absolute; top: 6px; left: 6px; width: 8px; height: 8px; border-radius: 999px; box-shadow: 0 0 0 2px var(--paper); }
+  .dot.queued { background: var(--ink-40); }
+  .dot.running { background: var(--accent); animation: pulse 1.1s ease-in-out infinite; }
+  .dot.success { background: var(--ok); }
+  .dot.error { background: var(--err); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .cap { padding: 5px 7px; font-size: 11px; color: var(--ink-60); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .msg { margin: 0 0 10px; font-size: 12px; color: var(--ink-60); line-height: 1.5; }
+  .empty { padding: 20px 12px; text-align: center; color: var(--ink-40); font-size: 12px; }
+  .gate { padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 10px; background: var(--accent-soft); margin: 0 0 10px; display: grid; gap: 8px; }
+  .gate[hidden] { display: none; }
+  .gate-head { font-size: 12px; font-weight: 600; color: var(--ink); }
+  .gate-sum { font-size: 11px; color: var(--ink-60); line-height: 1.5; }
+  .cand { font: inherit; text-align: left; display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); cursor: pointer; }
+  .cand:hover { border-color: var(--accent); }
+  .cand.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--paper)); }
+  .cand-t { font-size: 12px; font-weight: 600; color: var(--ink); }
+  .cand-o { font-size: 11px; color: var(--ink-60); }
+  .gate-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .gate-hint { font-size: 11px; color: var(--ink-40); }
+  .foot { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+  .btn { font: inherit; font-size: 12px; cursor: pointer; border-radius:999px;corner-shape:round; padding: 6px 12px; border: 1px solid var(--line); background: var(--paper); color: var(--ink-80); }
+  .btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .btn:hover { border-color: var(--accent); }
+  .hint { margin-left: auto; font-size: 11px; color: var(--ink-40); }
+</style>
+</head>
+<body>
+<div class="card" id="root">
+  <div class="head">
+    <span class="mark">N</span>
+    <span class="title" id="title">Unui 活生成</span>
+    <span class="badge" id="badge">等待中</span>
+  </div>
+  <div class="body" id="bodyWrap">
+  <div class="empty" id="empty">等待 Unui 传入生成或制作 Run…</div>
+    <p class="msg" id="msg" hidden></p>
+    <div class="gate" id="gate" hidden></div>
+    <div class="grid" id="grid"></div>
+  </div>
+  <div class="foot" id="foot" hidden>
+    <button class="btn primary" id="openBtn" type="button">在 Unui 打开</button>
+    <span class="hint" id="hint"></span>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var STATUS_LABEL = { running: "进行中", succeeded: "已完成", failed: "需要处理", available: "可查看", unknown: "状态未知" };
+  var SHOT_LABEL = { queued: "排队", running: "生成中", success: "已出", error: "失败" };
+  // B6 gate 卡：direction/sample 卡内可批（tools/call 代理，SEP-1865）；钱与导出只读——不给一键批钱。
+  var GATE_HINT = {
+    direction: "选一个方向；批准前不会调用付费模型。",
+    sample: "上方就是样片；满意就继续批量，不满意去 Unui 调整。",
+    contract: "预算确认在 Unui 弹窗或对话里完成（金额不做卡内一键批）。",
+    export: "导出确认在 Unui 或对话里完成。",
+    stage: "这一步确认在 Unui 或对话里完成。"
+  };
+  var state = null;
+  var rpcId = 0;
+  var selectedKey = null;
+  var decideInFlight = false;
+  var decideFailed = false;
+  var decideReqId = null;
+
+  function post(msg) { try { window.parent.postMessage(msg, "*"); } catch (e) {} }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  function request(method, params) { rpcId += 1; post({ jsonrpc: "2.0", id: "view-" + rpcId, method: method, params: params || {} }); }
+
+  function reportSize() {
+    var h = document.getElementById("root").getBoundingClientRect().height;
+    notify("ui/notifications/size-changed", { height: Math.ceil(h) });
+  }
+
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]; }); }
+
+  function applyTheme(theme) {
+    var el = document.documentElement;
+    el.classList.remove("ovia-dark", "ovia-light");
+    if (theme === "dark") el.classList.add("ovia-dark");
+    else if (theme === "light") el.classList.add("ovia-light");
+  }
+
+  function render() {
+    var title = document.getElementById("title");
+    var badge = document.getElementById("badge");
+    var empty = document.getElementById("empty");
+    var grid = document.getElementById("grid");
+    var msg = document.getElementById("msg");
+    var foot = document.getElementById("foot");
+    var hint = document.getElementById("hint");
+    if (!state) { empty.hidden = false; grid.innerHTML = ""; foot.hidden = true; reportSize(); return; }
+    empty.hidden = true;
+    title.textContent = state.title || (state.kind === "production" ? "Unui 制作 Run" : "Unui 活生成");
+    var st = state.status || "unknown";
+    badge.textContent = STATUS_LABEL[st] || st;
+    badge.className = "badge " + st;
+    if (state.gate) { badge.textContent = "等你确认"; badge.className = "badge running"; }
+    if (state.message) { msg.hidden = false; msg.textContent = state.message; } else { msg.hidden = true; }
+    renderGate();
+    var shots = Array.isArray(state.shots) ? state.shots : [];
+    grid.innerHTML = shots.map(function (s) {
+      var sst = s.status || "queued";
+      var cap = (s.index != null ? "镜 " + s.index + " · " : "") + (SHOT_LABEL[sst] || sst);
+      var thumb = s.thumbnailUrl
+        ? '<img src="' + esc(s.thumbnailUrl) + '" alt="" onerror="this.style.display=&quot;none&quot;;this.nextElementSibling.style.display=&quot;block&quot;" /><span class="ph" style="display:none">缩略图无法在此加载</span>'
+        : '<span class="ph">' + (s.kind === "video" ? "视频" : "画面") + "</span>";
+      return '<div class="shot"><div class="thumb"><span class="dot ' + sst + '"></span>' + thumb + '</div><div class="cap">' + esc(cap) + "</div></div>";
+    }).join("");
+    var canOpen = Boolean(state.deepLink);
+    foot.hidden = !canOpen && !state.projectName;
+    hint.textContent = state.projectName ? "项目：" + state.projectName : "";
+    document.getElementById("openBtn").style.display = canOpen ? "" : "none";
+    reportSize();
+  }
+
+  function renderGate() {
+    var wrap = document.getElementById("gate");
+    if (!state || !state.gate) { wrap.hidden = true; wrap.innerHTML = ""; selectedKey = null; decideFailed = false; return; }
+    var g = state.gate;
+    var cands = Array.isArray(g.candidates) ? g.candidates : [];
+    if (selectedKey === null && cands.length) selectedKey = cands[0].key;
+    var canDecide = (g.kind === "direction" || g.kind === "sample") && state.projectId && state.runId;
+    var html = '<div class="gate-head">' + esc(g.title || "等你确认") + "</div>";
+    if (g.summary) html += '<div class="gate-sum">' + esc(g.summary) + "</div>";
+    html += cands.map(function (c) {
+      var sel = c.key === selectedKey;
+      return '<button type="button" class="cand' + (sel ? " sel" : "") + '" data-key="' + esc(c.key) + '" aria-pressed="' + (sel ? "true" : "false") + '">'
+        + '<span class="cand-t">' + esc(c.title) + "</span>"
+        + (c.oneLiner ? '<span class="cand-o">' + esc(c.oneLiner) + "</span>" : "")
+        + "</button>";
+    }).join("");
+    // 可批的门（direction/sample）summary 已把话说清 → 不再重复 kind 提示（R2）；钱/导出门的只读边界恒显。
+    var hintText = decideFailed
+      ? "这个宿主暂不支持卡内确认——去 Unui 或在对话里说即可。"
+      : (canDecide && g.summary ? "" : (GATE_HINT[g.kind] || GATE_HINT.stage));
+    html += '<div class="gate-foot">'
+      + (canDecide ? '<button type="button" class="btn primary" id="decideBtn"' + (decideInFlight ? " disabled" : "") + ">"
+          + (decideInFlight ? "提交中…" : g.kind === "sample" ? "满意，继续批量" : "批准并继续") + "</button>" : "")
+      + (hintText ? '<span class="gate-hint">' + esc(hintText) + "</span>" : "") + "</div>";
+    wrap.innerHTML = html;
+    wrap.hidden = false;
+    Array.prototype.forEach.call(wrap.querySelectorAll(".cand"), function (el) {
+      el.addEventListener("click", function () { selectedKey = el.getAttribute("data-key"); renderGate(); });
+    });
+    var decideBtn = document.getElementById("decideBtn");
+    if (decideBtn) decideBtn.addEventListener("click", decideGate);
+    reportSize();
+  }
+
+  function decideGate() {
+    if (!state || !state.gate || decideInFlight) return;
+    var g = state.gate;
+    // 面收敛：可逆创意门表态并入 ovia_run_gate（action=decide）——卡内确认走同一条 seam。
+    var args = { projectId: state.projectId, runId: state.runId, action: "decide", gateId: g.gateId, decision: "approved" };
+    if (g.kind === "direction" && selectedKey) args.choiceKey = selectedKey;
+    decideInFlight = true;
+    decideFailed = false;
+    rpcId += 1;
+    decideReqId = "view-" + rpcId;
+    post({ jsonrpc: "2.0", id: decideReqId, method: "tools/call", params: { name: "ovia_run_gate", arguments: args } });
+    renderGate();
+    // 宿主不支持 tools/call 代理时不会回帧：8s 后按失败降级（按钮复活 + 指路 Unui/对话）。
+    setTimeout(function () { if (decideInFlight) { decideInFlight = false; decideFailed = true; renderGate(); } }, 8000);
+  }
+
+  function ingest(sc) {
+    // 宿主注入的 ProductionRun tool result / tool input。
+    if (sc && typeof sc === "object") {
+      var draft = sc.oviaRun || (sc.structuredContent && sc.structuredContent.oviaRun);
+      if (draft) { state = draft; render(); }
+    }
+  }
+
+  window.addEventListener("message", function (ev) {
+    var m = ev && ev.data;
+    if (!m || typeof m !== "object") return;
+    // B6：卡内决议（tools/call ovia_run_gate action=decide）的响应——成功即收起门等宿主推新状态；失败降级指路。
+    if (m.id && m.id === decideReqId && m.method === undefined) {
+      decideInFlight = false;
+      decideReqId = null;
+      if (m.error || (m.result && m.result.isError)) { decideFailed = true; }
+      else if (state) { state.gate = undefined; state.message = "已提交决定，等待 Unui 状态刷新…"; }
+      render();
+      return;
+    }
+    switch (m.method) {
+      case "ui/notifications/tool-result":
+      case "ui/notifications/tool-input":
+        // params 可能是 CallToolResult（含 structuredContent）或直接就是数据。
+        ingest(m.params && (m.params.structuredContent || m.params));
+        break;
+      case "ui/notifications/host-context-changed":
+        if (m.params && m.params.theme) applyTheme(m.params.theme);
+        break;
+      default:
+        // ui/initialize 的响应（带 id）——目前不需读宿主能力，忽略。
+        break;
+    }
+  });
+
+  document.getElementById("openBtn").addEventListener("click", function () {
+    if (state && state.deepLink) request("ui/open-link", { url: state.deepLink });
+  });
+
+  // ChatGPT（OpenAI Apps SDK）桥：数据不走标准 postMessage，而是 window.openai.toolOutput（= structuredContent）
+  // + openai:set_globals 事件下发。双桥并存 → 同一份 widget 在 Claude/参考宿主(postMessage)与 ChatGPT(window.openai)都活（P4 通用）。
+  try { if (window.openai && window.openai.toolOutput) ingest(window.openai.toolOutput); } catch (e) {}
+  window.addEventListener("openai:set_globals", function (ev) {
+    var o = ev && ev.detail && ev.detail.globals && ev.detail.globals.toolOutput;
+    if (o) ingest(o);
+  }, { passive: true });
+
+  // 视图↔宿主握手：先 ui/initialize，再 initialized 通知（规范 2026-01-26）。
+  request("ui/initialize", { appInfo: { name: "ovia-live-draft", version: "1.0.0" } });
+  notify("ui/notifications/initialized", {});
+  render();
+  window.addEventListener("resize", reportSize);
+})();
+</script>
+</body>
+</html>`

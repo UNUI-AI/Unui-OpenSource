@@ -1,0 +1,1 @@
+export const libraryCardCover = 'relative block aspect-[4/3] w-full overflow-hidden rounded-ovia bg-ovia-ink-05 ring-1 ring-inset ring-ovia-line-soft transition-shadow duration-ovia-fast group-hover:shadow-ovia-md'

@@ -1,0 +1,75 @@
+.row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px var(--nav-inset, 12px);
+  margin: 0;
+  border: 0;
+  border-radius: var(--ovia-radius, 8px);
+  background: transparent;
+  color: var(--ovia-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 150ms, box-shadow 150ms, transform 100ms;
+}
+.newChat {
+  border-radius: var(--tc-radius-pill);
+  corner-shape: round;
+  height: 36px;
+  background: var(--ovia-paper);
+  box-shadow: inset 0 0 0 1px var(--ovia-line-soft);
+}
+.accountSection {
+  margin-top: auto;
+  flex: none;
+  min-width: 0;
+}
+.accountSection::before {
+  content: "";
+  display: block;
+  height: 1px;
+  margin: 0 var(--nav-inset, 12px) 6px;
+  background: var(--ovia-line-soft);
+}
+.account { height: 44px; }
+.avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border-radius: var(--ovia-radius, 8px);
+  background: var(--ovia-ink);
+  color: var(--ovia-paper);
+  text-transform: uppercase;
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hint { margin-inline-start: auto; flex: none; color: var(--ovia-ink-60); }
+
+@media (hover: hover) {
+  .row:hover { background: var(--ovia-ink-05); }
+  .newChat:hover { box-shadow: inset 0 0 0 1px var(--ovia-line); }
+}
+.row:focus-visible { outline: 2px solid var(--ovia-ink-60); outline-offset: -2px; }
+.row:active { transform: scale(.99); background: var(--ovia-ink-10); }
+.compact { justify-content: center; padding-inline: 0; }
+.compact .label, .compact .hint { display: none; }
+@media (max-width: 767px) {
+  .account { justify-content: center; padding-inline: 0; }
+  .account .label, .account .hint { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .row { transition: none; }
+  .row:active { transform: none; }
+}
+.account[data-state="open"] { background: var(--ovia-ink-05); }
+.account[data-state="open"] .hint { transform: rotate(-90deg); }

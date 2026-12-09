@@ -1,0 +1,505 @@
+import { WorkbenchButton, WorkbenchIconButton } from '../../../design/actions'
+import { InlineAlert } from '../../../design/feedback'
+/**
+ * ComfyUI「工作流设置」整页。
+ * plan: docs/plan/2026-08-12-model-settings-home-and-comfyui-workflow-page.md
+ *
+ * 为什么另起一层、不塞进设置对话框：那张对话框是 760×560，装不下节点图。整页 Portal 到 body，
+ * 盖在设置之上（设置 z-9000 → 这里 z-9100），返回时设置还在原样开着（用户的上下文不丢）。
+ *
+ * 为什么要这页（2026-08-11 反馈的体验根源）：以前配一条工作流，是在 320px 窄栏里对着
+ * 「#110 CLIPTextEncode」猜哪个是提示词。现在图摆在眼前，点那张卡说「你是提示词」。
+ *
+ * 整页从 Windows 自绘窗口栏之下起画（不是 inset-0 铺满）：那条 32px 是系统拖拽带，盖住它这页
+ * 顶部的返回/保存一条会被当成拖窗口吃掉、窗口控件也埋在下面（与 issue #58 同根，见 windowChrome）。
+ *
+ * 与「导入自定义工作流」的分工（§1.5.2 一功能一个家，2026-08-12 用户拍板）：
+ *   贴 JSON 导入 = 接入动作，留在 ComfyUI 卡里；
+ *   改绑定/改字段/改名/删除 = 配置动作，全在这页。窄栏那套编辑态已同 commit 删除，不留并行版（P1）。
+ */
+import { CatalogNoticeBanner } from '../ModelCatalogNotices'
+import React, { type JSX } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Portal } from '@mantine/core'
+import { IconArrowLeft, IconTrash, IconX } from '@tabler/icons-react'
+import { useModalInputLayer } from '../../../design/modalInputLayer'
+import { cn } from '../../../utils/cn'
+import { confirmDialog, OVIA_OVERLAY_Z_INDEX } from '../../../design'
+import { currentFullscreenOverlayTopOffset } from '../../app-shell/windowChrome'
+import { getDesktopBridge } from '../../../desktop/bridge'
+import { cancelComfyCandidateTestRevision, type TaskKind } from '../../../workbench/api/taskApi'
+import { notify } from '../../notificationPolicy'
+import { buildWorkflowGraphView, type GraphInput } from '../comfyuiWorkflowGraphView'
+import { buildCanvasPreview } from '../comfyuiCanvasPreview'
+import {
+  assignRole,
+  clearRole,
+  fieldChoicesForNode,
+  normalizeBinding,
+  roleChoicesForNode,
+  toggleField,
+  workflowMediaBindings,
+  type RoleChoice,
+  type WorkflowAnalysis,
+  type WorkflowBinding,
+  type WorkflowCandidate,
+  type WorkflowRole,
+} from '../comfyuiWorkflowBinding'
+import { WorkflowSidebar, type BackendRow } from './WorkflowSidebar'
+import { WorkflowGraphCanvas } from './WorkflowGraphCanvas'
+import { WorkflowCanvasPreview } from './WorkflowCanvasPreview'
+import { useWorkflowCatalog } from './useWorkflowCatalog'
+
+type ComfyuiWorkflowSettingsPageProps = {
+  /** 从哪台 ComfyUI 进来的。 */
+  vendorKey: string
+  /** 进来时直接打开哪条工作流（从工作流行进来时带上）。 */
+  initialModelKey?: string
+  onClose: () => void
+  /** 保存/删除后冒泡，让底下的模型面重查。 */
+  onChanged: () => void
+}
+
+export function ComfyuiWorkflowSettingsPage({
+  vendorKey: initialVendorKey,
+  initialModelKey,
+  onClose,
+  onChanged,
+}: ComfyuiWorkflowSettingsPageProps): JSX.Element {
+  useModalInputLayer(true)
+  const { t } = useTranslation()
+  const [vendorKey, setVendorKey] = React.useState(initialVendorKey)
+  const [refreshToken, setRefreshToken] = React.useState(0)
+  const catalog = useWorkflowCatalog(vendorKey, refreshToken)
+
+  const [selectedModelKey, setSelectedModelKey] = React.useState<string | null>(initialModelKey ?? null)
+  const [analysis, setAnalysis] = React.useState<WorkflowAnalysis | null>(null)
+  const [binding, setBinding] = React.useState<WorkflowBinding | null>(null)
+  const [graphText, setGraphText] = React.useState('')
+  const [uiWorkflowText, setUiWorkflowText] = React.useState('')
+  const [name, setName] = React.useState('')
+  const [dirty, setDirty] = React.useState(false)
+  const [errors, setErrors] = React.useState<Record<string, string>>({})
+  const feedbackOwner = `${vendorKey}/${selectedModelKey ?? ''}`
+  const error = errors[feedbackOwner] ?? ''
+  const setError = React.useCallback((message: string) => {
+    notify({ identity: `workflow:${feedbackOwner}`, reason: 'operation', message, type: 'error', level: 'inline',
+      present: (text) => setErrors((current) => ({ ...current, [feedbackOwner]: text })) })
+  }, [feedbackOwner])
+  const [backendErrors, setBackendErrors] = React.useState<Record<string, string>>({})
+  const reportBackend = React.useCallback((key: string, message: string) => {
+    notify({ identity: `workflow-backend:${key}`, reason: 'operation', message, type: 'error', level: 'inline',
+      present: (text) => setBackendErrors((current) => ({ ...current, [key]: text })) })
+  }, [])
+  const [busy, setBusy] = React.useState(false)
+  const [running, setRunning] = React.useState(false)
+  const [previewValues, setPreviewValues] = React.useState<Record<string, string>>({})
+  const [verificationPending, setVerificationPending] = React.useState(false)
+  const candidateRef = React.useRef<{ revisionId: string; modelKey: string; taskKind: TaskKind } | null>(null)
+  const replaceCandidate = React.useCallback((candidate: { revisionId: string; modelKey: string; taskKind: TaskKind } | null) => {
+    const previous = candidateRef.current
+    candidateRef.current = candidate
+    if (previous && previous.revisionId !== candidate?.revisionId) {
+      void cancelComfyCandidateTestRevision(previous).catch(() => undefined)
+    }
+  }, [])
+  React.useEffect(() => () => {
+    const candidate = candidateRef.current
+    candidateRef.current = null
+    if (candidate) void cancelComfyCandidateTestRevision(candidate).catch(() => undefined)
+  }, [])
+  const closePage = React.useCallback(() => { onClose() }, [onClose])
+  const selectVendor = React.useCallback((next: string) => {
+    replaceCandidate(null)
+    setVerificationPending(false)
+    setVendorKey(next)
+  }, [replaceCandidate])
+  const selectWorkflow = React.useCallback((next: string) => {
+    replaceCandidate(null)
+    setVerificationPending(false)
+    setSelectedModelKey(next)
+  }, [replaceCandidate])
+
+  const bumpAll = React.useCallback(() => {
+    setRefreshToken((v) => v + 1)
+    onChanged()
+  }, [onChanged])
+
+  // Esc 关整页。capture 阶段并 stopPropagation：否则会一路冒到设置对话框那个 window keydown，
+  // 把设置也一起关掉（用户只想退出这一层）。节点菜单开着时它自己先吃掉 Esc。
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      closePage()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [closePage])
+
+  // 换后端 → 选中它的第一条工作流（别把上一台的选中项留在这儿，那条在这台上不存在）。
+  const workflowKeys = catalog.workflows.map((w) => w.modelKey).join(',')
+  React.useEffect(() => {
+    // The initial empty array means "not loaded", not "requested workflow was deleted".
+    if (!catalog.ready) return
+    setSelectedModelKey((current) => {
+      if (current && catalog.workflows.some((w) => w.modelKey === current)) return current
+      return catalog.workflows.find((w) => !w.builtin)?.modelKey ?? catalog.workflows[0]?.modelKey ?? null
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflowKeys, catalog.ready])
+
+  // 选中的工作流 → 读原始 JSON → 分析出候选 → 回填已存绑定。
+  //
+  // ⚠️ deps 只认「选了谁 / 哪台 / 工作流清单变没变」，**绝不能挂 draftOf/labelOf 这类回调身份**：
+  // 它们每次探测、对账、保存后重查都是新引用，挂上去等于「目录一刷新就重置编辑器」——
+  // 走查实锤：点完「运行测试」（内部先保存 → 触发重查），用户刚打的提示词和填的参数值被当场清空，
+  // 看起来像输入丢了。workflowKeys 只在真的增删工作流时才变，那时重置才是对的。
+  const draftOf = catalog.draftOf
+  const labelOf = catalog.labelOf
+  React.useEffect(() => {
+    if (!catalog.ready) return
+    if (!selectedModelKey) { setAnalysis(null); setBinding(null); setGraphText(''); setUiWorkflowText(''); setName(''); return }
+    const draft = draftOf(selectedModelKey)
+    setError('')
+    setDirty(false)
+    setPreviewValues({})
+    setName(labelOf(selectedModelKey))
+    if (!draft) { setAnalysis(null); setBinding(null); setGraphText(''); setError(t('comfyuiWorkflowPage.errors.noDraft')); return }
+    setGraphText(draft.text)
+    setUiWorkflowText(draft.uiWorkflowText ?? '')
+    const result = getDesktopBridge()?.modelCatalog?.analyzeComfyWorkflow?.(draft.text)
+    if (!result) { setAnalysis(null); setBinding(null); setError(t('comfyuiWorkflowPage.errors.unsupported')); return }
+    if (!result.ok) { setAnalysis(null); setBinding(null); setError(t('comfyuiWorkflowPage.errors.analyzeFailed', { error: result.error })); return }
+    const parsed = result.analysis as WorkflowAnalysis
+    setAnalysis(parsed)
+    // 老导入没存绑定 → 回落到自动识别的建议（总比空绑定强，用户看到的是「猜的」而不是「空的」）。
+    setBinding(normalizeBinding(draft.binding ?? parsed.suggested))
+  // draftOf/labelOf 故意不进 deps（见上方注释）：它们每次重查都换身份，会把用户正在编辑的内容冲掉。
+  // workflowKeys 变时这一轮渲染里的 draftOf 已是最新的，闭包取到的就是新数据，不会读到旧目录。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedModelKey, vendorKey, workflowKeys, catalog.ready, t])
+
+  // 原始 JSON → 图。**必须容错**：草稿是落库的用户数据，手改坏过的、老版本存的半形态都可能进来，
+  // 一个 throw 就是整页白屏（buildWorkflowGraphView 内部对畸形节点已经是逐个跳过，不会炸）。
+  const graph = React.useMemo((): GraphInput | null => {
+    if (!graphText) return null
+    try {
+      const parsed: unknown = JSON.parse(graphText)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as GraphInput) : null
+    } catch {
+      return null
+    }
+  }, [graphText])
+
+  const view = React.useMemo(
+    () => buildWorkflowGraphView(graph ?? {}, binding ?? {}),
+    [graph, binding],
+  )
+  const classTypeByNodeId = React.useMemo(
+    () => new Map(view.nodes.map((node) => [node.nodeId, node.classType])),
+    [view.nodes],
+  )
+  const reconcile = selectedModelKey ? catalog.reconcileOf(selectedModelKey) : null
+  const preview = React.useMemo(
+    () => buildCanvasPreview(binding, { classTypeByNodeId, enumOptions: reconcile?.enumOptions }),
+    [binding, classTypeByNodeId, reconcile?.enumOptions],
+  )
+  const exposedCount = (binding?.params ?? []).length
+
+  const patchBinding = React.useCallback((next: (current: WorkflowBinding) => WorkflowBinding) => {
+    setBinding((current) => (current ? next(current) : current))
+    setDirty(true)
+  }, [])
+
+  const roleChoicesFor = React.useCallback(
+    (nodeId: string) => roleChoicesForNode(analysis, binding ?? {}, nodeId),
+    [analysis, binding],
+  )
+  const fieldChoicesFor = React.useCallback(
+    (nodeId: string) => fieldChoicesForNode(analysis, binding ?? {}, nodeId),
+    [analysis, binding],
+  )
+  const onPickRole = React.useCallback((nodeId: string, choice: RoleChoice) => {
+    patchBinding((current) => assignRole(current, choice.role, {
+      nodeId,
+      ...(choice.inputKey ? { inputKey: choice.inputKey } : {}),
+      ...(choice.outputKind ? { outputKind: choice.outputKind } : {}),
+    }))
+  }, [patchBinding])
+  const onClearRole = React.useCallback((role: Exclude<WorkflowRole, 'output'>) => {
+    patchBinding((current) => clearRole(current, role))
+  }, [patchBinding])
+  const onToggleField = React.useCallback((candidate: WorkflowCandidate) => {
+    patchBinding((current) => toggleField(current, candidate))
+  }, [patchBinding])
+
+  const save = React.useCallback(async (): Promise<boolean> => {
+    if (!selectedModelKey || !binding) return false
+    if (verificationPending && !dirty) return true
+    const prepare = getDesktopBridge()?.onboarding?.integrationSessionPrepareComfy
+    if (!prepare) { setError(t('comfyuiWorkflowPage.errors.unsupported')); return false }
+    const label = name.trim() || labelOf(selectedModelKey)
+    setError('')
+    setBusy(true)
+    try {
+      await prepare({
+        vendorKey,
+        name: label,
+        modelKey: selectedModelKey,
+        workflow: graphText,
+        binding,
+        ...(reconcile?.enumOptions?.length ? { enumOptions: reconcile.enumOptions } : {}),
+        ...(uiWorkflowText ? { uiWorkflow: uiWorkflowText } : {}),
+      })
+      setDirty(false)
+      setVerificationPending(true)
+      setError('')
+      return true
+    } catch (value) {
+      setError(t('comfyuiWorkflowPage.errors.saveFailed', {
+        error: value instanceof Error ? value.message : String(value),
+      }))
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }, [selectedModelKey, binding, verificationPending, dirty, name, labelOf, vendorKey, graphText, reconcile?.enumOptions, uiWorkflowText, setError, t])
+
+  const remove = React.useCallback(async () => {
+    if (!selectedModelKey) return
+    const label = labelOf(selectedModelKey)
+    const ok = await confirmDialog({
+      title: t('comfyuiWorkflowPage.header.deleteTitle'),
+      message: t('comfyuiWorkflowPage.header.deleteMessage', { name: label }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    })
+    if (!ok) return
+    setError('')
+    try {
+      getDesktopBridge()?.modelCatalog?.deleteModels([{ vendorKey, modelKey: selectedModelKey }])
+      setSelectedModelKey(null)
+      bumpAll()
+    } catch (e) {
+      setError(t('comfyuiWorkflowPage.errors.deleteFailed', { error: e instanceof Error ? e.message : String(e) }))
+    }
+  }, [selectedModelKey, vendorKey, labelOf, bumpAll, setError, t])
+
+  const removeBackend = React.useCallback(async (backend: BackendRow) => {
+    const ok = await confirmDialog({
+      title: t('comfyuiWorkflowPage.backends.removeTitle'),
+      message: t('comfyuiWorkflowPage.backends.removeMessage', { name: backend.name, count: backend.workflowCount }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    })
+    if (!ok) return
+    const bridge = getDesktopBridge()?.modelCatalog
+    if (!bridge) return
+    reportBackend(backend.vendorKey, '')
+    try {
+      // 整台移除连它名下的工作流一起删——那些工作流指向的是这台的地址，留着是死的（同 ComfyuiLocalCard）。
+      const owned = ((await bridge.listModels()) as Array<Record<string, unknown>>)
+        .filter((m) => String(m.vendorKey) === backend.vendorKey)
+        .map((m) => ({ vendorKey: backend.vendorKey, modelKey: String(m.modelKey) }))
+      if (owned.length > 0) bridge.deleteModels(owned)
+      bridge.deleteVendor?.(backend.vendorKey)
+      if (backend.vendorKey === vendorKey) setVendorKey(initialVendorKey)
+      bumpAll()
+    } catch (e) {
+      reportBackend(backend.vendorKey, e instanceof Error ? e.message : String(e))
+    }
+  }, [vendorKey, initialVendorKey, bumpAll, reportBackend, t])
+
+  const saveAddress = React.useCallback((key: string, address: string) => {
+    reportBackend(key, '')
+    try {
+      getDesktopBridge()?.modelCatalog?.upsertVendor({ key, baseUrlHint: address })
+      bumpAll()
+    } catch (e) {
+      reportBackend(key, e instanceof Error ? e.message : String(e))
+    }
+  }, [bumpAll, reportBackend])
+
+  // 试跑挡门（§1.6 C1：挡住就 disabled + title 说清为什么，不做沟通死路）。
+  //
+  // 绑了首帧/尾帧的那条为什么也挡：试跑**不带素材**（上传资产是画布的活），而 image_to_* 通道
+  // 没图根本发不出去——主进程会原地报「缺少参考图」。走查实锤过一次：与其让用户点了才撞上一句
+  // 他看不懂的失败，不如一开始就说清「这条得去画布上跑」（C4：禁用不做沟通死路）。
+  const needsFrame = Boolean(binding && workflowMediaBindings(binding).some((image) => image.mediaKind === 'image'))
+  const runBlockedReason = !binding?.outputNodeId
+    ? t('comfyuiWorkflowPage.preview.runNeedsOutput')
+    : catalog.reachable === false
+      ? t('comfyuiWorkflowPage.preview.runNeedsBackend')
+      : reconcile && reconcile.serverReachable && reconcile.missingEnumValues.length > 0
+        ? t('comfyuiWorkflowPage.preview.runNeedsMissing', {
+            count: reconcile.missingEnumValues.length,
+            names: reconcile.missingEnumValues.map((item) => item.value).join(', '),
+          })
+      : reconcile && reconcile.serverReachable && reconcile.unknownNodeTypes.length > 0
+        ? t('comfyuiWorkflowPage.preview.runNeedsNodes', { count: reconcile.unknownNodeTypes.length })
+      : needsFrame
+        ? t('comfyuiWorkflowPage.preview.runNeedsFrame')
+        : null
+
+  const runTest = React.useCallback(async () => {
+    if (!selectedModelKey || !binding) return
+    setRunning(true)
+    try {
+      await save()
+    } finally {
+      setRunning(false)
+    }
+  }, [selectedModelKey, binding, save])
+
+  const nodeCount = view.nodes.length
+
+  return (
+    <Portal>
+      <div
+        className="fixed inset-x-0 bottom-0 flex flex-col bg-ovia-bg"
+        style={{ top: currentFullscreenOverlayTopOffset(), zIndex: OVIA_OVERLAY_Z_INDEX.dialog }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('comfyuiWorkflowPage.aria')}
+        data-comfyui-workflow-page
+      >
+        <header className="flex flex-none items-center gap-2 border-b border-ovia-line px-3 py-2">
+          <WorkbenchButton size="xs" variant="default"
+            type="button"
+            onClick={closePage}
+            
+          >
+            <IconArrowLeft aria-hidden="true" />{t('comfyuiWorkflowPage.back')}
+          </WorkbenchButton>
+          <span className="h-3 w-px bg-ovia-line" aria-hidden="true" />
+          <span className="text-body-sm text-ovia-ink">{t('comfyuiWorkflowPage.title')}</span>
+          <span className="flex-1" />
+          <WorkbenchIconButton size="sm" icon={<IconX aria-hidden="true" />}
+            type="button"
+            onClick={closePage}
+            label={t('comfyuiWorkflowPage.close')}
+
+          />
+        </header>
+
+        {/* 目录这一次读不了：列表仍是上一份，所以必须明说「这是上一次读到的」——
+            不说的话，用户看到的是一份看起来正常、其实可能过期的清单。 */}
+        {catalog.loadError ? (
+          <div className="px-3 pt-3">
+            <CatalogNoticeBanner
+              marker="workflow-load-error"
+              title={t('onboardingProviders.drawer.loadErrorTitle')}
+              body={t('onboardingProviders.drawer.loadErrorBody', { detail: catalog.loadError })}
+              action={{ label: t('common.reload'), onClick: catalog.refresh }}
+            />
+          </div>
+        ) : null}
+
+        <div className="flex min-h-0 flex-1 gap-3 p-3">
+          <aside className="flex w-[268px] flex-none flex-col gap-3 overflow-y-auto">
+            <WorkflowSidebar
+              backends={catalog.backends}
+              selectedVendorKey={vendorKey}
+              onSelectBackend={selectVendor}
+              onSaveAddress={saveAddress}
+              onRemoveBackend={(row) => void removeBackend(row)}
+              onBackendsChanged={bumpAll}
+              workflows={catalog.workflows}
+              selectedModelKey={selectedModelKey}
+              onSelectWorkflow={selectWorkflow}
+            />
+            {catalog.backends.filter((backend) => backendErrors[backend.vendorKey]).map((backend) => (
+              <InlineAlert tone="error" key={backend.vendorKey}>{backend.name}: {backendErrors[backend.vendorKey]}</InlineAlert>
+            ))}
+            {selectedModelKey && binding ? (
+              <WorkflowCanvasPreview
+                fields={preview.fields}
+                isEmpty={preview.isEmpty}
+                values={previewValues}
+                onChangeValue={(key, value) => setPreviewValues((current) => ({ ...current, [key]: value }))}
+                blockedReason={runBlockedReason}
+                running={running}
+                onRun={() => void runTest()}
+              />
+            ) : null}
+          </aside>
+
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col rounded-ovia border border-ovia-line bg-ovia-paper">
+            <div className="flex flex-none items-center gap-2 border-b border-ovia-line p-2.5">
+              <div className="min-w-0 flex-1">
+                <input
+                  value={name}
+                  onChange={(event) => { setName(event.target.value); setDirty(true) }}
+                  disabled={!selectedModelKey || !binding}
+                  aria-label={t('comfyuiWorkflowPage.header.nameAria')}
+                  placeholder={t('comfyuiWorkflowPage.header.namePlaceholder')}
+                  className={cn(
+                    'h-6 w-full max-w-[320px] rounded-ovia-sm border border-transparent bg-transparent px-1 -mx-1',
+                    'text-body-sm text-ovia-ink outline-none placeholder:text-ovia-ink-30',
+                    'hover:border-ovia-line focus:border-ovia-ink-40 disabled:opacity-60',
+                  )}
+                />
+                <div className="mt-0.5 flex items-center gap-1.5 px-0 text-micro text-ovia-ink-40">
+                  <span>{t('comfyuiWorkflowPage.header.nodeCount', { count: nodeCount })}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{t('comfyuiWorkflowPage.header.exposedCount', { count: exposedCount })}</span>
+                  {dirty ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-ovia-accent">{t('comfyuiWorkflowPage.header.unsaved')}</span>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+              <WorkbenchButton size="xs" variant="default"
+                type="button"
+                onClick={() => void remove()}
+                disabled={!selectedModelKey}
+                className="text-micro hover:border-ovia-danger hover:text-ovia-danger"
+              >
+                <IconTrash aria-hidden="true" />{t('comfyuiWorkflowPage.header.delete')}
+              </WorkbenchButton>
+              {/* 禁用的 button 自己不触发 title → 外层包一层（设计系统 §1.6 C1 的既有范式）。 */}
+              <span
+                title={!binding?.outputNodeId ? t('comfyuiWorkflowPage.header.noOutput') : undefined}
+                style={{ display: 'contents' }}
+              >
+                <WorkbenchButton size="xs" variant="primary"
+                  type="button"
+                  onClick={() => { void save() }}
+                  disabled={!selectedModelKey || !binding || busy || !binding.outputNodeId}
+                  data-workflow-save
+                  className="text-micro"
+                >
+                  {busy ? t('comfyuiWorkflowPage.header.saving') : t('comfyuiWorkflowPage.header.save')}
+                </WorkbenchButton>
+              </span>
+            </div>
+
+            {verificationPending ? <InlineAlert tone="info">{t('onboardingProviders.comfyWorkflow.awaitingVerification', { name })}</InlineAlert> : null}
+            {error ? (
+              <InlineAlert tone="error" className="flex-none">
+                
+                <span className="text-caption leading-relaxed text-ovia-ink">{error}</span>
+              </InlineAlert>
+            ) : null}
+
+            <div className="flex flex-none items-center gap-1.5 px-2.5 py-1.5 text-micro text-ovia-ink-40">
+              {t('comfyuiWorkflowPage.graph.hint')}
+            </div>
+
+            <WorkflowGraphCanvas
+              view={view}
+              roleChoicesFor={roleChoicesFor}
+              fieldChoicesFor={fieldChoicesFor}
+              onPickRole={onPickRole}
+              onClearRole={onClearRole}
+              onToggleField={onToggleField}
+            />
+          </main>
+        </div>
+      </div>
+    </Portal>
+  )
+}

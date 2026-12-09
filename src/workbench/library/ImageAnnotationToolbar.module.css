@@ -1,0 +1,54 @@
+.bar {
+  display: flex; align-items: center; gap: 2px; padding: 3px 5px;
+  max-width: 100%; color: #eee; background: #212121; border-radius: 13px;
+  box-shadow: 0 4px 16px #0002; z-index: 1; position: relative;
+}
+.bar button, .color {
+  display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 1;
+  border: 0; border-radius: 8px; color: inherit; background: transparent; cursor: pointer;
+}
+.bar button:hover, .bar button[aria-pressed=true] { background: #383838; }
+.bar button:disabled { opacity: .3; cursor: default; }
+.bar button:focus-visible, .color:focus-within { outline: 2px solid white; }
+.bar .handle { width: 20px; touch-action: none; cursor: grab; }
+.rule { height: 20px; width: 1px; background: #525252; margin: 0 4px; }
+.color { position: relative; overflow: hidden; }
+.color span { width: 20px; height: 20px; border: 1px solid #fff5; border-radius: 50%; }
+.color input { position: absolute; inset: 0; opacity: 0; width:100%; cursor:pointer; }
+
+.canvasText {
+  field-sizing: content;
+  min-width: 2px;
+  position: absolute;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  font-family: sans-serif;
+  line-height: 1.2;
+  caret-color: currentColor;
+}
+
+.selection {
+  position: absolute;
+  pointer-events: none;
+  outline: 1px solid var(--ovia-ink);
+  box-shadow: 0 0 0 2px white;
+}
+.selection button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ovia-paper);
+  background: var(--ovia-ink);
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translateY(-50%);
+}

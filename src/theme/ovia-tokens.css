@@ -1,0 +1,174 @@
+:root {
+  --ovia-media-ink: oklch(1 0 0);
+  --ovia-bg: #eceee8;
+  --ovia-paper: #f5f6f1;
+  --ovia-ink: #1a1614;
+  --ovia-ink-80: #413c38;
+  --ovia-ink-60: #6b6966;
+  --ovia-ink-40: #706d68;
+  --ovia-ink-30: #a39f98;
+  --ovia-ink-20: #deded7;
+  --ovia-ink-10: #e7e8e1;
+  --ovia-ink-05: #eff0ea;
+  --ovia-chrome: #eceee8;
+  --ovia-line: #deded7;
+  --ovia-line-soft: #e4e5de;
+  --ovia-accent: #9c5125;
+  /* ⚠️ 必须 in srgb，别改回 in oklch —— oklch 会对色相走最短弧插值，把 accent(h250) 拽向 paper 被钉死的
+     色相（浅 h=0 → 粉 h≈347 / 暗 h=80 → 橄榄绿 h≈124）。完整原委见 tailwind.config.ts 同名 token（运行时真源）。 */
+  --ovia-accent-soft: color-mix(in srgb, var(--ovia-accent) 8%, var(--ovia-paper));
+  /* 根层语义状态色（① 层，四语义 × 四档）。2026-09-07 用户拍板候选 C（danger 提到 0.13），
+     同日修掉一处错规格：soft/edge 不是 base 的 alpha，而是色阶上独立的一档
+     （alpha 摊薄 L0.55 的 base 只到 L≈0.92，浅底会发灰发土）。浅色 soft 贴 sRGB 天花板取
+     L 0.955–0.968，edge 深一档 L 0.895–0.905。info 收成 accent 的别名（原独立值与 accent
+     同色相同亮度、只差 ΔC 0.04，是并行版）。完整推导与对比度实测见 tailwind.config.ts 同名 token（运行时真源）。 */
+  --ovia-danger: #171717;
+  --ovia-danger-ink: #171717;
+  --ovia-danger-soft: #ededed;
+  --ovia-danger-edge: #969696;
+  --ovia-warning: #525252;
+  --ovia-warning-ink: #404040;
+  --ovia-warning-soft: #f2f2f2;
+  --ovia-warning-edge: #b4b4b4;
+  --ovia-success: #494949;
+  --ovia-success-ink: #333333;
+  --ovia-success-soft: #f5f5f5;
+  --ovia-success-edge: #c2c2c2;
+  --ovia-info-ink: #333333;
+  --ovia-info-soft: #f2f2f2;
+  --ovia-track-text: oklch(0.57 0.13 300);
+  --ovia-group-neutral: oklch(0.68 0.01 80);
+  --ovia-group-ocean: oklch(0.55 0.13 250);
+  --ovia-group-teal: oklch(0.58 0.12 174);
+  --ovia-group-amber: oklch(0.68 0.14 75);
+  --ovia-group-coral: oklch(0.59 0.14 25);
+  --ovia-group-violet: oklch(0.57 0.13 300);
+  --ovia-group-rose: oklch(0.60 0.13 350);
+  --ovia-group-neutral-soft: oklch(0.955 0.004 85);
+  --ovia-group-ocean-soft: oklch(0.955 0.022 250);
+  --ovia-group-teal-soft: oklch(0.955 0.024 174);
+  --ovia-group-amber-soft: oklch(0.958 0.04 75);
+  --ovia-group-coral-soft: oklch(0.955 0.04 28);
+  --ovia-group-violet-soft: oklch(0.955 0.03 300);
+  --ovia-group-rose-soft: oklch(0.955 0.03 330);
+  --ovia-track-image: oklch(0.7 0.13 200);
+  --ovia-track-video: oklch(0.65 0.13 150);
+  /* 3D 轴向语义色(X/Y/Z) —— 无对应 UI token,沉淀成 token */
+  --ovia-axis-x: #ef4444;
+  --ovia-axis-y: #16a34a;
+  --ovia-axis-z: #3b82f6;
+  /* 时间轴吸附反馈（暖橙，与 accent 蓝互补、对比最大；仅拖动中临时出现） */
+  --ovia-snap: oklch(0.72 0.18 30);
+  --ovia-snap-tag: oklch(0.45 0.18 30);
+  /* 品牌 mark 底色（§3.9 深底+白笔画）。暗色提亮见下方 dark 块。 */
+  --ovia-logo-ground: oklch(0.22 0.01 80);
+  /* 媒体浮层（图片之上的 scrim / 徽章 / 渐变遮罩）——深色取 ink 同色相，集中此处，组件只引 token，
+     不在 JSX 直写 oklch（§2.1）。scrim=模态背景压暗；overlay-chip=图上小标；media-veil=底部标题渐变。 */
+  --ovia-scrim: oklch(0.2 0.01 80 / 0.42);
+  /* 图上徽章/标题遮罩承载白字，压在任意亮度的媒体上（暗色卡底常是白衬衫等亮区）——
+     opacity 提高到能稳定托住白字为止，光暗都验（2026-09-01 用户反馈「徽标黑底黑字/标题融背景」）。 */
+  --ovia-overlay-chip: oklch(0.18 0.01 80 / 0.64);
+  --ovia-overlay-chip-strong: oklch(0.16 0.01 80 / 0.82);
+  --ovia-media-veil: oklch(0.12 0.01 80 / 0.74);
+  --ovia-shadow-sm: 0 1px 2px oklch(0 0 0 / 0.05);
+  --ovia-shadow-md: 0 1px 2px oklch(0 0 0 / 0.05), 0 8px 28px oklch(0 0 0 / 0.09);
+  --ovia-shadow-lg: 0 4px 8px oklch(0 0 0 / 0.05), 0 20px 50px oklch(0 0 0 / 0.08);
+  --ovia-radius-sm: 6px;
+  --ovia-radius: 8px;
+  --ovia-radius-lg: 12px;
+  /* Static mirror of OVIA_DURATION_VARS and OVIA_EASE_VARS. check:tokens checks every value. */
+  --ovia-duration-instant: 0ms;
+  --ovia-duration-micro: 110ms;
+  --ovia-duration-fast: 150ms;
+  --ovia-duration-normal: 220ms;
+  --ovia-duration-spatial: 360ms;
+  --ovia-duration-morph: 550ms;
+  --ovia-duration-fast-exit: 100ms;
+  --ovia-duration-normal-exit: 150ms;
+  --ovia-duration-spatial-exit: 240ms;
+  --ovia-duration-media-loading-cycle: 1250ms;
+  --ovia-ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --ovia-ease-in: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --ovia-ease-spatial: cubic-bezier(0.16, 1, 0.3, 1);
+  --ovia-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ovia-ease-fast: var(--ovia-ease-out);
+  --ovia-ease-morph: var(--ovia-ease-spatial);
+  --ovia-font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ovia-font-display: var(--ovia-font-sans);
+  --ovia-font-mono: "DM Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+/* 深色主题（暖灰 oklch）。⚠️ 运行时真源是 tailwind.config.ts 的 addBase（编译进 tailwind.generated.css）；
+   本文件未被任何 import = 参考镜像 + 喂 check-dangling-tokens。改值两处都要同步（§0.5）。
+   3D 轴色(--ovia-axis-*)主题无关，明暗同色，故此处不重定义。 */
+:root[data-mantine-color-scheme="dark"] {
+  color-scheme: dark;
+  --ovia-bg: #1a1614;
+  --ovia-paper: #292421;
+  --ovia-ink: #f4f4ed;
+  --ovia-ink-80: #dad6cf;
+  --ovia-ink-60: #beb9b2;
+  --ovia-ink-40: #aaa49d;
+  --ovia-ink-30: #857d75;
+  --ovia-ink-20: #514a44;
+  --ovia-ink-10: #38312d;
+  --ovia-ink-05: #302a26;
+  --ovia-chrome: #1a1614;
+  --ovia-line: #433c37;
+  --ovia-line-soft: #38322d;
+  --ovia-accent: #e3a47b;
+  /* in srgb 同上：暗色 paper h=80，走 oklch 会把选中态混成橄榄绿。 */
+  --ovia-accent-soft: color-mix(in srgb, var(--ovia-accent) 14%, var(--ovia-paper));
+  /* 状态色暗色档：base 亮度平台对齐 accent 的 0.70，-ink 字色提到 0.82。
+     soft/edge 必须另写一档（浅色那档是 L≈0.96 的近白底，拿到暗色上是刺眼白块）：
+     soft L≈0.295–0.30 / C≤0.048，edge L≈0.395–0.40。
+     info 的 base 不在此重定义——它是 var(--ovia-accent) 的别名，accent 在本块已翻暗。 */
+  --ovia-danger: #ededed;
+  --ovia-danger-ink: #fafafa;
+  --ovia-danger-soft: #303030;
+  --ovia-danger-edge: #848484;
+  --ovia-warning: #cccccc;
+  --ovia-warning-ink: #e0e0e0;
+  --ovia-warning-soft: #2b2b2b;
+  --ovia-warning-edge: #707070;
+  --ovia-success: #d6d6d6;
+  --ovia-success-ink: #e9e9e9;
+  --ovia-success-soft: #292929;
+  --ovia-success-edge: #686868;
+  --ovia-info-ink: #d2d2d2;
+  --ovia-info-soft: #292929;
+  --ovia-track-text: oklch(0.75 0.15 305);
+  --ovia-group-neutral: oklch(0.62 0.006 85);
+  --ovia-group-ocean: oklch(0.70 0.13 250);
+  --ovia-group-teal: oklch(0.72 0.12 174);
+  --ovia-group-amber: oklch(0.78 0.14 75);
+  --ovia-group-coral: oklch(0.72 0.14 25);
+  --ovia-group-violet: oklch(0.70 0.13 300);
+  --ovia-group-rose: oklch(0.73 0.13 350);
+  --ovia-group-neutral-soft: oklch(0.30 0.005 85);
+  --ovia-group-ocean-soft: oklch(0.30 0.04 250);
+  --ovia-group-teal-soft: oklch(0.30 0.035 174);
+  --ovia-group-amber-soft: oklch(0.32 0.05 75);
+  --ovia-group-coral-soft: oklch(0.31 0.055 28);
+  --ovia-group-violet-soft: oklch(0.30 0.04 300);
+  --ovia-group-rose-soft: oklch(0.31 0.045 330);
+  --ovia-track-image: oklch(0.72 0.13 200);
+  --ovia-track-video: oklch(0.70 0.13 150);
+  --ovia-snap: oklch(0.78 0.18 30);
+  --ovia-snap-tag: oklch(0.62 0.18 30);
+  --ovia-logo-ground: oklch(0.30 0.01 80);
+  --ovia-scrim: oklch(0.08 0.004 80 / 0.58);
+  /* 媒体浮层在暗色主题下同样承载白字，且卡底媒体可能是亮区——opacity 提到托得住白字。 */
+  --ovia-overlay-chip: oklch(0.06 0.004 80 / 0.78);
+  --ovia-overlay-chip-strong: oklch(0.05 0.004 80 / 0.88);
+  --ovia-media-veil: oklch(0.05 0.004 80 / 0.86);
+  --ovia-shadow-sm: 0 1px 2px oklch(0 0 0 / 0.4);
+  --ovia-shadow-md: 0 1px 2px oklch(0 0 0 / 0.4), 0 8px 28px oklch(0 0 0 / 0.5);
+  --ovia-shadow-lg: 0 4px 10px oklch(0 0 0 / 0.30), 0 24px 64px oklch(0 0 0 / 0.40);
+}
+
+html,
+body,
+#root {
+  background: var(--ovia-bg);
+}
